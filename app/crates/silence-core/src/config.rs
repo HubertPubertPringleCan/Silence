@@ -315,11 +315,13 @@ pub struct GuiConfig {
     pub guide_done: bool,
     /// How the guide explains things: "beginner" or "experienced".
     pub experience: String,
+    /// Look for new versions (on github.com) and download them by themselves.
+    pub auto_update: bool,
 }
 
 impl Default for GuiConfig {
     fn default() -> Self {
-        Self { refresh_minutes: 0, stale_days: 90, guide_done: false, experience: "beginner".into() }
+        Self { refresh_minutes: 0, stale_days: 90, guide_done: false, experience: "beginner".into(), auto_update: true }
     }
 }
 

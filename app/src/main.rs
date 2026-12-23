@@ -12,9 +12,17 @@ mod demo;
 mod guide;
 mod theme;
 mod ui;
+mod update;
+mod updates;
 
 fn main() -> eframe::Result<()> {
+    // Started by an update: let the old copy finish quitting first.
+    update::wait_for_old_copy();
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--version") {
+        println!("Silence {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let screenshot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(std::path::PathBuf::from);
     let demo = args.iter().any(|a| a == "--demo");
     // `--tab <identities|dashboard|browsers|setup|new>`: the screen to start on.

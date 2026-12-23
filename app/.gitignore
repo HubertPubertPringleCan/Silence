@@ -4,3 +4,4 @@ shots/
 tools/tmp/*
 !tools/tmp/.gitkeep
 vendor/
+dist/

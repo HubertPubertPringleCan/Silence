@@ -52,11 +52,44 @@ pub fn write_xpi(path: &Path) -> Result<()> {
 }
 
 /// The helper program the browser starts: `silence-native-host` next to this program.
+///
+/// Run from an AppImage, that's a temporary folder that's gone once Silence closes, while browsers
+/// need a lasting path: there a copy kept in the data folder is used instead, refreshed whenever
+/// it differs (so an updated Silence brings its updated helper along).
 pub fn host_program() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let name = if cfg!(windows) { "silence-native-host.exe" } else { "silence-native-host" };
     let p = exe.parent()?.join(name);
-    p.is_file().then_some(p)
+    if !p.is_file() {
+        return None;
+    }
+    if std::env::var_os("APPIMAGE").is_some() {
+        if let Ok(paths) = Paths::discover() {
+            let lasting = paths.data_dir.join("bin").join(name);
+            if refresh_copy(&p, &lasting).is_ok() {
+                return Some(lasting);
+            }
+        }
+    }
+    Some(p)
+}
+
+/// Make `to` a copy of `from` (replaced in one step, so a running copy is never half-written).
+fn refresh_copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    let new = std::fs::read(from)?;
+    if std::fs::read(to).ok().as_deref() == Some(&new[..]) {
+        return Ok(());
+    }
+    let dir = to.parent().ok_or_else(|| std::io::Error::other("no folder"))?;
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(".silence-native-host.new");
+    std::fs::write(&tmp, &new)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    }
+    std::fs::rename(&tmp, to)
 }
 
 pub fn chromium_manifest(host: &Path) -> String {

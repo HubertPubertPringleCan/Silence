@@ -3109,21 +3109,25 @@ dependencies = [
 
 [[package]]
 name = "silence-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "arboard",
  "eframe",
  "image",
+ "libc",
  "secrecy",
+ "serde",
  "serde_json",
+ "sha2",
  "silence-core",
+ "ureq",
  "winit",
  "zeroize",
 ]
 
 [[package]]
 name = "silence-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3136,7 +3140,7 @@ dependencies = [
 
 [[package]]
 name = "silence-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",

@@ -73,6 +73,7 @@ fn family_label(f: Option<Family>) -> &'static str {
 impl App {
     pub fn draw(&mut self, ctx: &egui::Context) {
         let mut acts: Vec<Action> = Vec::new();
+        self.update_bar(ctx);
         self.top_bar(ctx, &mut acts);
         self.status_bar(ctx, &mut acts);
         match self.tab {
@@ -301,6 +302,7 @@ impl App {
                         ui.label(muted(format!("{} identities · stored on this computer", self.identities.len())));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.version_badge(ui);
                         if let Some((what, left)) = self.clip_countdown() {
                             if ui.small_button("Clear now").clicked() {
                                 acts.push(Action::ClearClipboard);
@@ -1252,6 +1254,8 @@ impl App {
         self.tools_card(ui, acts);
         ui.add_space(8.0);
         self.extension_card(ui, acts);
+        ui.add_space(8.0);
+        self.updates_card(ui);
         ui.add_space(8.0);
 
         card(ui, |ui| {

@@ -346,7 +346,7 @@ pub struct App {
     clip: Option<(SecretString, Instant, String)>,
     tx: Tx,
     rx: Receiver<Msg>,
-    screenshot: Option<PathBuf>,
+    pub(crate) screenshot: Option<PathBuf>,
     index_mtime: Option<std::time::SystemTime>,
     /// Every sign-up, login and opened site goes through the VPN.
     pub always_vpn: bool,
@@ -381,6 +381,7 @@ pub struct App {
     last_mail_check: Option<Instant>,
     frame: u32,
     shot_requested: bool,
+    pub upd: crate::updates::Updates,
     last_auto_refresh: Instant,
 }
 
@@ -407,7 +408,9 @@ impl App {
             None => Index::in_memory(vec![]),
         };
         // A screenshot of an empty list shows nothing useful, so it uses the sample data.
-        let demo = force_demo || (screenshot.is_some() && index.identities().is_empty());
+        // (Update tests take screenshots of a real, empty setup instead of the demo.)
+        let update_test = std::env::var_os("SILENCE_UPDATE_URL").is_some();
+        let demo = force_demo || (screenshot.is_some() && index.identities().is_empty() && !update_test);
 
         let mut app = Self {
             b: Arc::new(Backends::demo(cfg.clone(), std::env::temp_dir(), Arc::new(MockVault::default()))),
@@ -441,6 +444,7 @@ impl App {
             screenshot,
             frame: 0,
             shot_requested: false,
+            upd: Default::default(),
             last_auto_refresh: Instant::now(),
             index_mtime: None,
             always_vpn: true,
@@ -1683,7 +1687,9 @@ impl App {
         self.frame += 1;
         // Keep drawing even without focus so the picture comes.
         ctx.request_repaint();
-        if self.frame >= 120 && !self.shot_requested {
+        // SILENCE_SHOT_FRAMES: take it later (tests that wait for something).
+        let at = std::env::var("SILENCE_SHOT_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(120);
+        if self.frame >= at && !self.shot_requested {
             self.shot_requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         }
@@ -1794,6 +1800,7 @@ impl eframe::App for App {
             self.draw(ctx);
             self.brokers_viewport(ctx);
         }
+        self.update_upkeep(ctx);
         self.handle_screenshot(ctx);
     }
 }
