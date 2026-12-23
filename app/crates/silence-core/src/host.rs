@@ -164,9 +164,24 @@ pub fn forget() {
     *flatpak_cache().lock().unwrap() = None;
 }
 
+/// Another Flatpak app's own folder. A sandbox shows an empty stand-in there: writing to it
+/// seems to work, but the app never sees it, so these always go to the real system.
+fn stand_in(path: &Path) -> bool {
+    if !sandboxed() {
+        return false;
+    }
+    let mut parts = path.components().map(|c| c.as_os_str()).skip_while(|c| *c != OsStr::new(".var"));
+    let (_, app, id) = (parts.next(), parts.next(), parts.next());
+    app == Some(OsStr::new("app")) && id.is_some() && id != std::env::var_os("FLATPAK_ID").as_deref()
+}
+
+fn not_here() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::NotFound, "only on the real system")
+}
+
 /// Whether a path exists, here or on the real system.
 pub fn exists(path: &Path) -> bool {
-    path.exists() || (sandboxed() && sh("test -e \"$1\"", &[path.as_os_str()], None, 10).is_some_and(|o| o.success))
+    (!stand_in(path) && path.exists()) || (sandboxed() && sh("test -e \"$1\"", &[path.as_os_str()], None, 10).is_some_and(|o| o.success))
 }
 
 /// Whether the real system sees this path (outside a sandbox: whether it exists).
@@ -179,7 +194,8 @@ pub fn host_sees(path: &Path) -> bool {
 
 /// Creates a folder (readable by this user only), on the real system if the sandbox can't.
 pub fn ensure_dir(dir: &Path) -> std::io::Result<()> {
-    match crate::fsutil::ensure_private_dir(dir) {
+    let local = if stand_in(dir) { Err(not_here().into()) } else { crate::fsutil::ensure_private_dir(dir) };
+    match local {
         Ok(()) => Ok(()),
         Err(e) if sandboxed() => match sh("mkdir -p -m 700 -- \"$1\"", &[dir.as_os_str()], None, 10) {
             Some(o) if o.success => Ok(()),
@@ -193,6 +209,9 @@ pub fn ensure_dir(dir: &Path) -> std::io::Result<()> {
 /// Writes a text file (with `mode`), on the real system if the sandbox can't.
 pub fn write(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
     let local = (|| -> std::io::Result<()> {
+        if stand_in(path) {
+            return Err(not_here());
+        }
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
@@ -225,7 +244,11 @@ pub fn write(path: &Path, text: &str, mode: u32) -> std::io::Result<()> {
 
 /// Adds text to the end of a file, on the real system if the sandbox can't.
 pub fn append(path: &Path, text: &str) -> std::io::Result<()> {
-    let local = std::fs::OpenOptions::new().append(true).create(true).open(path).and_then(|mut f| f.write_all(text.as_bytes()));
+    let local = if stand_in(path) {
+        Err(not_here())
+    } else {
+        std::fs::OpenOptions::new().append(true).create(true).open(path).and_then(|mut f| f.write_all(text.as_bytes()))
+    };
     match local {
         Ok(()) => Ok(()),
         Err(e) if sandboxed() => match sh("cat >> \"$1\"", &[path.as_os_str()], Some(Zeroizing::new(text.to_string())), 15) {
@@ -238,14 +261,18 @@ pub fn append(path: &Path, text: &str) -> std::io::Result<()> {
 
 /// Reads a text file, here or on the real system.
 pub fn read_to_string(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path)
-        .ok()
+    (!stand_in(path))
+        .then(|| std::fs::read_to_string(path).ok())
+        .flatten()
         .or_else(|| sandboxed().then(|| sh("cat -- \"$1\"", &[path.as_os_str()], None, 10)).flatten().filter(|o| o.success).map(|o| o.stdout))
 }
 
 /// Copies a file, on the real system if the sandbox can't.
 pub fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     let local = (|| -> std::io::Result<()> {
+        if stand_in(to) {
+            return Err(not_here());
+        }
         if let Some(d) = to.parent() {
             std::fs::create_dir_all(d)?;
         }

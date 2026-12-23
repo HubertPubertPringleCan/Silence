@@ -123,6 +123,12 @@ impl VaultBackend for MockVault {
 pub struct MockVpn {
     connected: Mutex<bool>,
     fail: Mutex<bool>,
+    server: Mutex<Option<String>>,
+    /// A server that no longer exists.
+    gone: Mutex<Option<String>>,
+    pub disconnects: Mutex<u32>,
+    /// Servers with a proxy for single browsers.
+    proxies: Mutex<Vec<String>>,
 }
 
 impl MockVpn {
@@ -132,6 +138,22 @@ impl MockVpn {
     pub fn set_connected(&self, c: bool) {
         *self.connected.lock().unwrap() = c;
     }
+    pub fn set_server(&self, s: &str) {
+        *self.server.lock().unwrap() = Some(s.into());
+    }
+    pub fn with_proxies(&self, servers: &[&str]) {
+        *self.proxies.lock().unwrap() = servers.iter().map(|s| s.to_string()).collect();
+    }
+    pub fn retire(&self, server: &str) {
+        *self.gone.lock().unwrap() = Some(server.into());
+    }
+    fn go_to(&self, location: &str) -> Result<()> {
+        if self.gone.lock().unwrap().as_deref() == Some(location) {
+            return Err(Error::vpn("mullvad", "no such server"));
+        }
+        self.set_server(&if location.contains('-') { location.to_string() } else { format!("{}-wg-001", location.replace(' ', "-")) });
+        Ok(())
+    }
     pub fn fail_connect(&self) {
         *self.fail.lock().unwrap() = true;
     }
@@ -139,21 +161,37 @@ impl MockVpn {
 
 impl VpnProvider for MockVpn {
     fn name(&self) -> &str {
-        "mockvpn"
+        "mullvad"
     }
-    fn connect(&self, _location: Option<&str>) -> Result<()> {
+    fn takes_location(&self) -> bool {
+        true
+    }
+    fn servers(&self, location: &str) -> Vec<String> {
+        self.proxies.lock().unwrap().iter().filter(|s| crate::vpn::at_location(Some(s), location) == Some(true)).cloned().collect()
+    }
+    fn browser_proxy(&self, server: &str) -> Option<String> {
+        (!self.proxies.lock().unwrap().is_empty()).then(|| format!("proxy-{server}"))
+    }
+    fn switch(&self, location: &str) -> Result<bool> {
+        self.go_to(location).map(|_| true)
+    }
+    fn connect(&self, location: Option<&str>) -> Result<()> {
         if *self.fail.lock().unwrap() {
-            return Err(Error::vpn("mockvpn", "no route to server"));
+            return Err(Error::vpn("mullvad", "no route to server"));
+        }
+        if let Some(l) = location {
+            self.go_to(l)?;
         }
         self.set_connected(true);
         Ok(())
     }
     fn disconnect(&self) -> Result<()> {
         self.set_connected(false);
+        *self.disconnects.lock().unwrap() += 1;
         Ok(())
     }
     fn status(&self) -> Result<VpnStatus> {
-        Ok(if self.is_connected() { VpnStatus::Connected { server: Some("mock-se-01".into()) } } else { VpnStatus::Disconnected })
+        Ok(if self.is_connected() { VpnStatus::Connected { server: Some(self.server.lock().unwrap().clone().unwrap_or_else(|| "se-got-wg-001".into())) } } else { VpnStatus::Disconnected })
     }
     fn required_programs(&self) -> Vec<String> {
         vec![]
@@ -163,11 +201,16 @@ impl VpnProvider for MockVpn {
 /// Answers IPs in order (the last one repeats).
 pub struct MockIp {
     ips: Mutex<Vec<String>>,
+    via: Mutex<String>,
 }
 
 impl MockIp {
     pub fn new(ips: &[&str]) -> Self {
-        Self { ips: Mutex::new(ips.iter().rev().map(|s| s.to_string()).collect()) }
+        Self { ips: Mutex::new(ips.iter().rev().map(|s| s.to_string()).collect()), via: Mutex::new("8.8.4.4".into()) }
+    }
+    /// The IP seen through a browser's proxy.
+    pub fn set_via(&self, ip: &str) {
+        *self.via.lock().unwrap() = ip.into();
     }
 }
 
@@ -179,6 +222,9 @@ impl IpChecker for MockIp {
         } else {
             v.last().cloned().ok_or_else(|| Error::Http("no answer".into()))
         }
+    }
+    fn public_ip_via(&self, proxy: &str) -> Result<(String, String)> {
+        Ok((self.via.lock().unwrap().clone(), proxy.to_string()))
     }
 }
 
@@ -212,6 +258,9 @@ impl BrowserLauncher for MockBrowser {
         identity.browser_family = Some(*self.family.lock().unwrap());
         identity.browser_profile = Some(format!("/profiles/{}", identity.domain));
         Ok(vec![])
+    }
+    fn can_proxy(&self, _: &Identity) -> bool {
+        true
     }
     fn open(&self, identity: &Identity, url: &str) -> Result<()> {
         if *self.fail.lock().unwrap() {

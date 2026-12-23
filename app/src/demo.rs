@@ -37,8 +37,20 @@ pub fn identities() -> Vec<Identity> {
         browser_family: Some(family),
         browser_profile: Some(format!("~/.local/share/silence/profiles/{domain}-{}", if family == Family::Chromium { "chromium" } else { "firefox" })),
         use_vpn: vpn,
-        needs_phone: false,
+        needs_phone: domain == "forum.example.org",
         phone_label: None,
+        route: if vpn {
+            silence_core::index::Route {
+                vpn: Some("mullvad".into()),
+                location: Some("us-lax-wg-101".into()),
+                timezone: Some("America/Los_Angeles".into()),
+                proxy: Some("10.124.0.1:1080".into()),
+                used_vpn: Some("mullvad".into()),
+                used_server: Some("us-lax-wg-101".into()),
+            }
+        } else {
+            Default::default()
+        },
         created_at: now - age * day,
         last_opened: opened.map(|d| now - d * day),
         stats: Some(AliasStats { forwarded: fwd, blocked: blk, replied: 0, active: Some(active) }),
@@ -52,6 +64,36 @@ pub fn identities() -> Vec<Identity> {
         mk("travel.example.io", "maple.harbor.77@simplelogin.com", "simplelogin", "brave", Family::Chromium, true, 12, Some(12), 2, 0, true),
         mk("video.example.tv", "k3d8w1pq@anonaddy.me", "addy", "librewolf", Family::Firefox, false, 160, Some(20), 4, 0, true),
     ]
+}
+
+/// Pretend sign-up results.
+pub fn signup_log() -> Vec<silence_core::signup::Attempt> {
+    use silence_core::signup::{Attempt, Outcome::*};
+    let now = now_unix();
+    [
+        ("newsletter.example.net", 400, None, "simplelogin.com", "brave", Worked, ""),
+        ("bookshop-example.com", 210, Some("us-lax-wg-101"), "anonaddy.me", "librewolf", Worked, ""),
+        ("video.example.tv", 160, None, "anonaddy.me", "librewolf", Captcha, ""),
+        ("forum.example.org", 95, Some("us-nyc-wg-301"), "anonaddy.me", "firefox", Number, "Right after the email code"),
+        ("shop.example.com", 30, Some("us-lax-wg-101"), "anonaddy.me", "firefox", Captcha, ""),
+        ("travel.example.io", 12, Some("us-lax-wg-101"), "simplelogin.com", "brave", Worked, ""),
+    ]
+    .into_iter()
+    .map(|(site, days, server, alias, browser, outcome, note)| Attempt {
+        id: Identity::new_id(),
+        site: site.into(),
+        at: now - days * 86_400,
+        outcome: Some(outcome),
+        outcome_at: Some(now - days * 86_400 + 300),
+        note: note.into(),
+        later: false,
+        vpn: server.map(|_| "mullvad".into()),
+        server: server.map(str::to_string),
+        timezone: server.and_then(silence_core::tz::for_server).map(str::to_string),
+        alias_domain: alias.into(),
+        browser: Some(browser.into()),
+    })
+    .collect()
 }
 
 /// A pretend breach check for the sample identities (demo mode never goes online).

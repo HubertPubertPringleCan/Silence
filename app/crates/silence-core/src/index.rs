@@ -1,6 +1,7 @@
 //! The local index: which alias belongs to which site. A single JSON file, readable by this user
 //! only, holding no passwords or tokens.
 
+use crate::signup::{Attempt, Outcome};
 use crate::alias::AliasStats;
 use crate::browser::Family;
 use crate::fsutil::{now_unix, write_private_atomic};
@@ -9,6 +10,25 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+/// How an identity reaches its site. Keeping the same server makes the account look like one
+/// person in one place, so sites have less reason to ask for a phone number.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Route {
+    /// Entry under [vpn.*]; `None` = the default VPN.
+    pub vpn: Option<String>,
+    /// Server or place to always use, e.g. "us-lax-wg-101" or "us lax"; `None` = any.
+    pub location: Option<String>,
+    /// Time zone the browser is started with (the server's); `None` = the computer's own.
+    pub timezone: Option<String>,
+    /// The proxy (inside the VPN) that takes this identity's browser to its server; `None` = the
+    /// browser uses the whole computer's connection.
+    pub proxy: Option<String>,
+    /// What was really used last time, for the sign-up log.
+    pub used_vpn: Option<String>,
+    pub used_server: Option<String>,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Identity {
@@ -37,6 +57,9 @@ pub struct Identity {
     /// A nickname for the number used (e.g. "MySudo 1"), so identities sharing one can be seen.
     #[serde(default)]
     pub phone_label: Option<String>,
+    /// This identity's own VPN, server and time zone.
+    #[serde(default)]
+    pub route: Route,
     pub created_at: u64,
     #[serde(default)]
     pub last_opened: Option<u64>,
@@ -83,17 +106,22 @@ struct IndexFile {
     /// already connected before Silence started. Only an IP address, kept locally.
     #[serde(default)]
     last_real_ip: Option<String>,
+    /// The VPN and location Silence last connected.
+    #[serde(default)]
+    last_vpn: Option<(String, String)>,
 }
 
 pub struct Index {
     path: Option<PathBuf>,
     file: IndexFile,
+    /// The sign-up log when there is no file (tests, demo data).
+    memory_log: Vec<Attempt>,
 }
 
 impl Index {
     /// An index that is never written (tests, demo data).
     pub fn in_memory(identities: Vec<Identity>) -> Self {
-        Self { path: None, file: IndexFile { version: 1, identities, last_real_ip: None } }
+        Self { path: None, file: IndexFile { version: 1, identities, ..Default::default() }, memory_log: vec![] }
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -102,7 +130,7 @@ impl Index {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => IndexFile { version: 1, ..Default::default() },
             Err(e) => return Err(e.into()),
         };
-        Ok(Self { path: Some(path.to_path_buf()), file })
+        Ok(Self { path: Some(path.to_path_buf()), file, memory_log: vec![] })
     }
 
     /// Re-reads the file: the window, the command line and the browser extension's helper are
@@ -119,7 +147,8 @@ impl Index {
 
     /// When the file last changed (to notice changes made by the other programs).
     pub fn modified(&self) -> Option<std::time::SystemTime> {
-        self.path.as_ref().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok())
+        let when = |p: Option<PathBuf>| p.and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok());
+        when(self.path.clone()).max(when(self.log_file()))
     }
 
     pub fn save(&self) -> Result<()> {
@@ -192,6 +221,60 @@ impl Index {
         Ok(removed)
     }
 
+    /// The VPN Silence last connected, and the location it asked for ("" = any).
+    pub fn last_vpn(&self) -> Option<(&str, &str)> {
+        self.file.last_vpn.as_ref().map(|(n, l)| (n.as_str(), l.as_str()))
+    }
+
+    pub fn set_last_vpn(&mut self, name: &str, location: &str) -> Result<()> {
+        if self.last_vpn() == Some((name, location)) {
+            return Ok(());
+        }
+        self.reload()?;
+        self.file.last_vpn = Some((name.into(), location.into()));
+        self.save()
+    }
+
+    /// The sign-up log sits next to the index in its own file.
+    fn log_file(&self) -> Option<PathBuf> {
+        self.path.as_ref().map(|p| p.with_file_name("signup-log.json"))
+    }
+
+    pub fn signup_log(&self) -> Result<Vec<Attempt>> {
+        let Some(path) = self.log_file() else { return Ok(self.memory_log.clone()) };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| Error::Index(format!("{}: {e}", path.display()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Changes the sign-up log. A damaged file is reported, never overwritten.
+    pub fn update_signup_log(&mut self, f: impl FnOnce(&mut Vec<Attempt>)) -> Result<()> {
+        let mut log = self.signup_log()?;
+        f(&mut log);
+        match self.log_file() {
+            Some(path) => {
+                let text = serde_json::to_string_pretty(&log).map_err(|e| Error::Index(e.to_string()))?;
+                write_private_atomic(&path, text.as_bytes())
+            }
+            None => {
+                self.memory_log = log;
+                Ok(())
+            }
+        }
+    }
+
+    /// Writes down how a sign-up went; wanting a number also tags the identity.
+    pub fn record_outcome(&mut self, domain: &str, outcome: Outcome, note: &str) -> Result<()> {
+        let ident = self.find(domain).cloned().ok_or_else(|| Error::Index(format!("no identity for {domain}")))?;
+        self.update_signup_log(|log| crate::signup::record(log, &ident, outcome, note, now_unix()))?;
+        if outcome == Outcome::Number && !ident.needs_phone {
+            self.update(&ident.domain, |i| i.needs_phone = true)?;
+        }
+        Ok(())
+    }
+
     pub fn last_real_ip(&self) -> Option<&str> {
         self.file.last_real_ip.as_deref()
     }
@@ -228,7 +311,9 @@ mod tests {
             browser_family: None,
             browser_profile: None,
             use_vpn: false,
-            needs_phone: false, phone_label: None,
+            needs_phone: false,
+            phone_label: None,
+            route: Default::default(),
             created_at: 1000,
             last_opened: None,
             stats: None,
@@ -280,6 +365,33 @@ mod tests {
         // Old index files without the fields still load.
         let old: Identity = serde_json::from_str(&serde_json::to_string(&sample("d.com")).unwrap().replace("\"needs_phone\":false,", "").replace("\"phone_label\":null,", "")).unwrap();
         assert!(!old.needs_phone && old.phone_label.is_none());
+    }
+
+    #[test]
+    fn signup_log_fills_corrects_and_adds() {
+        let dir = std::env::temp_dir().join(format!("silence-index-{}", Identity::new_id()));
+        let path = dir.join("index.json");
+        let mut idx = Index::load(&path).unwrap();
+        idx.upsert(sample("a.com")).unwrap();
+        let ident = idx.find("a.com").unwrap().clone();
+        idx.update_signup_log(|l| l.push(Attempt::from_identity(&ident, 50, false))).unwrap();
+        idx.record_outcome("a.com", Outcome::Worked, "").unwrap();
+        // A second click right away corrects the first.
+        idx.record_outcome("a.com", Outcome::Number, "asked after the email code").unwrap();
+        let log = Index::load(&path).unwrap().signup_log().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!((log[0].outcome, log[0].later, log[0].alias_domain.as_str()), (Some(Outcome::Number), false, "a.com"));
+        assert!(idx.find("a.com").unwrap().needs_phone);
+        // Much later it's a new event.
+        idx.update_signup_log(|l| l[0].outcome_at = Some(100)).unwrap();
+        idx.record_outcome("a.com", Outcome::Blocked, "").unwrap();
+        let log = idx.signup_log().unwrap();
+        assert_eq!((log.len(), log[1].later), (2, true));
+        // A damaged log is reported and left alone.
+        std::fs::write(dir.join("signup-log.json"), "oops").unwrap();
+        assert!(idx.record_outcome("a.com", Outcome::Worked, "").is_err());
+        assert_eq!(std::fs::read_to_string(dir.join("signup-log.json")).unwrap(), "oops");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

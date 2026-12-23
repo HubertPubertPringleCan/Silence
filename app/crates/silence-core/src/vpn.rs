@@ -25,13 +25,31 @@ pub trait VpnProvider: Send + Sync {
     fn connect(&self, location: Option<&str>) -> Result<()>;
     fn disconnect(&self) -> Result<()>;
     fn status(&self) -> Result<VpnStatus>;
+    /// Whether a server or place can be chosen (a WireGuard profile is one fixed server).
+    fn takes_location(&self) -> bool {
+        false
+    }
+    /// Moves a connected VPN to another place without dropping it. `false` = it can't; it has to
+    /// be disconnected and connected again.
+    fn switch(&self, _location: &str) -> Result<bool> {
+        Ok(false)
+    }
+    /// The servers at a place ("us lax") or everywhere (""), if the VPN can list them.
+    fn servers(&self, _location: &str) -> Vec<String> {
+        vec![]
+    }
+    /// The proxy ("name:port", inside the VPN) that leaves from one exact server, for VPNs that
+    /// have them.
+    fn browser_proxy(&self, _server: &str) -> Option<String> {
+        None
+    }
     /// The programs this VPN needs, for `silence doctor`.
     fn required_programs(&self) -> Vec<String>;
 }
 
 pub fn build(name: &str, cfg: &VpnConfig) -> Result<Box<dyn VpnProvider>> {
     Ok(match cfg {
-        VpnConfig::Command { connect, disconnect, status, connected_match, connected_regex, timeout_secs } => {
+        VpnConfig::Command { connect, disconnect, status, connected_match, connected_regex, set_location, timeout_secs } => {
             Box::new(CommandVpn::new(
                 name,
                 connect,
@@ -40,7 +58,8 @@ pub fn build(name: &str, cfg: &VpnConfig) -> Result<Box<dyn VpnProvider>> {
                 connected_match.as_deref(),
                 connected_regex.as_deref(),
                 Duration::from_secs(timeout_secs.unwrap_or(60)),
-            )?)
+            )?
+            .with_set_location(set_location.as_deref())?)
         }
         VpnConfig::WireGuard { interface, config, elevate } => {
             Box::new(WireGuard::new(name, interface, config.as_deref(), elevate)?)
@@ -77,6 +96,11 @@ impl Matcher {
                     let rest = output[pos + needle.len()..].lines().next().unwrap_or("").trim();
                     let rest = rest.trim_start_matches(|c: char| c == ':' || c.is_whitespace());
                     let rest = rest.strip_prefix("to ").unwrap_or(rest).trim();
+                    if rest.is_empty() {
+                        // Newer Mullvad versions name the server on its own line below.
+                        let relay = output[pos..].lines().find_map(|l| l.trim().strip_prefix("Relay:"));
+                        return Some(relay.and_then(|r| r.split_whitespace().next()).map(str::to_string));
+                    }
                     return Some((!rest.is_empty()).then(|| rest.to_string()));
                 }
                 None
@@ -93,9 +117,115 @@ pub struct CommandVpn {
     status: Vec<String>,
     matcher: Matcher,
     timeout: Duration,
+    set_location: Option<Vec<String>>,
+}
+
+/// Turns "US-LAX-WG-101", "us lax" into "us-lax-wg-101", "us-lax" to compare with a server name.
+fn location_key(want: &str) -> Option<String> {
+    let w = want.trim().to_ascii_lowercase();
+    let words: Vec<&str> = w.split_whitespace().collect();
+    match words.last() {
+        Some(last) if last.contains('-') => Some(last.to_string()),
+        Some(_) if words[0].len() == 2 => Some(words.join("-")),
+        _ => None,
+    }
+}
+
+/// The server part of a status line ("se-got-wg-001 in Gothenburg" > "se-got-wg-001"), if it is
+/// a name that says where it is.
+fn relay_name(server: &str) -> Option<String> {
+    let name = server.split_whitespace().next()?.to_ascii_lowercase();
+    let mut p = name.split('-');
+    let placed = p.next().is_some_and(|c| c.len() == 2) && p.next().is_some_and(|c| c.len() == 3) && p.next().is_some();
+    placed.then_some(name)
+}
+
+/// Whether the connected `server` is the wanted one; `None` when the names don't tell.
+pub fn at_location(server: Option<&str>, want: &str) -> Option<bool> {
+    if want.trim().eq_ignore_ascii_case("any") {
+        return Some(true);
+    }
+    let server = server?;
+    if server.trim().eq_ignore_ascii_case(want.trim()) {
+        return Some(true);
+    }
+    let (relay, key) = (relay_name(server)?, location_key(want)?);
+    Some(relay == key || relay.starts_with(&format!("{key}-")))
+}
+
+/// The city of one exact server ("us-lax-wg-101" > "us lax"), to fall back to when it's gone.
+pub fn city_of(server: &str) -> Option<String> {
+    let name = relay_name(server)?;
+    let mut p = name.split('-');
+    Some(format!("{} {}", p.next()?, p.next()?))
+}
+
+/// Mullvad's proxy on a server: "us-lax-wg-002" > "us-lax-wg-socks5-002.relays.mullvad.net:1080".
+fn mullvad_proxy(server: &str) -> Option<String> {
+    let name = relay_name(server)?;
+    let (place, number) = name.split_once("-wg-")?;
+    number.chars().all(|c| c.is_ascii_digit()).then(|| format!("{place}-wg-socks5-{number}.relays.mullvad.net:1080"))
+}
+
+/// The WireGuard servers in `mullvad relay list`.
+fn parse_relays(list: &str) -> Vec<String> {
+    list.lines()
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|w| w.contains("-wg-") && relay_name(w).is_some())
+        .map(str::to_string)
+        .collect()
+}
+
+/// The name to remember so the same server is used next time.
+pub fn pin_for(server: &str) -> Option<String> {
+    relay_name(server)
+}
+
+fn check_location(vpn: &str, location: &str) -> Result<()> {
+    if location.split_whitespace().any(|w| w.starts_with('-')) || location.chars().any(char::is_control) {
+        return Err(Error::vpn(vpn, format!("{location:?} isn't a server or place")));
+    }
+    Ok(())
 }
 
 impl CommandVpn {
+    /// How the server is chosen when the connect command can't take it. Mullvad's is known.
+    pub fn with_set_location(mut self, command: Option<&str>) -> Result<Self> {
+        let words = match command {
+            Some(c) => shell_words::split(c).map_err(|e| Error::vpn(&self.name, format!("bad command {c:?}: {e}")))?,
+            None => {
+                let Some(program) = self.mullvad_program() else { return Ok(self) };
+                [program.as_str(), "relay", "set", "location", "{location}"].map(String::from).to_vec()
+            }
+        };
+        self.set_location = (!words.is_empty()).then_some(words);
+        Ok(self)
+    }
+
+    /// Mullvad's program, when that's what this entry runs.
+    fn mullvad_program(&self) -> Option<String> {
+        let program = shell_words::split(&self.connect).ok()?.into_iter().next()?;
+        let mullvad = std::path::Path::new(&program).file_stem().and_then(|s| s.to_str()) == Some("mullvad");
+        mullvad.then_some(program)
+    }
+
+    fn choose_location(&self, location: &str) -> Result<()> {
+        let Some(cmd) = &self.set_location else { return Ok(()) };
+        let mut argv = Vec::new();
+        for w in cmd {
+            if w == "{location}" {
+                argv.extend(location.split_whitespace().map(str::to_string));
+            } else {
+                argv.push(w.replace("{location}", location));
+            }
+        }
+        let out = exec(&self.name, &argv, Duration::from_secs(20))?;
+        if !out.success {
+            return Err(Error::vpn(&self.name, format!("couldn't choose the server {location:?}: {}", out.reason())));
+        }
+        Ok(())
+    }
+
     pub fn new(
         name: &str,
         connect: &str,
@@ -119,6 +249,7 @@ impl CommandVpn {
             status: split(status)?,
             matcher,
             timeout,
+            set_location: None,
         })
     }
 
@@ -149,6 +280,14 @@ impl VpnProvider for CommandVpn {
     }
 
     fn connect(&self, location: Option<&str>) -> Result<()> {
+        let mut location = location;
+        if let Some(l) = location {
+            check_location(&self.name, l)?;
+            if self.set_location.is_some() {
+                self.choose_location(l)?;
+                location = None;
+            }
+        }
         let out = exec(&self.name, &self.connect_argv(location)?, self.timeout)?;
         if !out.success {
             return Err(Error::vpn(&self.name, format!("connect failed: {}", out.reason())));
@@ -171,6 +310,43 @@ impl VpnProvider for CommandVpn {
             Some(server) => VpnStatus::Connected { server },
             None => VpnStatus::Disconnected,
         })
+    }
+
+    fn takes_location(&self) -> bool {
+        true
+    }
+
+    fn servers(&self, location: &str) -> Vec<String> {
+        let Some(program) = self.mullvad_program() else { return vec![] };
+        let argv = [program.as_str(), "relay", "list"].map(String::from);
+        let Ok(out) = exec(&self.name, &argv, Duration::from_secs(20)) else { return vec![] };
+        let all = parse_relays(&out.stdout);
+        all.into_iter().filter(|s| location.trim().is_empty() || at_location(Some(s), location) == Some(true)).collect()
+    }
+
+    fn browser_proxy(&self, server: &str) -> Option<String> {
+        self.mullvad_program().and_then(|_| mullvad_proxy(server))
+    }
+
+    fn switch(&self, location: &str) -> Result<bool> {
+        if self.set_location.is_none() {
+            return Ok(false);
+        }
+        check_location(&self.name, location)?;
+        // The VPN moves over by itself once its server setting changes; wait until it's there.
+        self.choose_location(location)?;
+        let start = std::time::Instant::now();
+        loop {
+            if let VpnStatus::Connected { server } = self.status()? {
+                if at_location(server.as_deref(), location) == Some(true) {
+                    return Ok(true);
+                }
+            }
+            if start.elapsed() >= self.timeout {
+                return Err(Error::vpn(&self.name, format!("didn't get to {location:?} within {} s", self.timeout.as_secs())));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
     }
 
     fn required_programs(&self) -> Vec<String> {
@@ -384,6 +560,79 @@ mod tests {
         assert_eq!(m.connected("Connected to se-got-wg-001 in Gothenburg, Sweden"), Some(Some("se-got-wg-001 in Gothenburg, Sweden".into())));
         assert_eq!(m.connected("Status: Connected"), Some(None));
         assert_eq!(m.connected("Disconnected\nBlocked: Connected later"), Some(Some("later".into())));
+    }
+
+    #[test]
+    fn reads_the_server_from_newer_mullvad_status() {
+        let m = Matcher::Text("Connected".into());
+        let out = "Connected\n    Relay:                  us-lax-wg-101\n    Visible location:       USA, Los Angeles, CA\n";
+        assert_eq!(m.connected(out), Some(Some("us-lax-wg-101".into())));
+        assert_eq!(m.connected("Disconnected\n    Visible location: Sweden\n"), None);
+        assert_eq!(m.connected("Connecting\n    Relay: us-lax-wg-101\n"), None);
+    }
+
+    #[test]
+    fn knows_when_it_is_already_there() {
+        let at = |s: &str, w: &str| at_location(Some(s), w);
+        assert_eq!(at("us-lax-wg-101", "us"), Some(true));
+        assert_eq!(at("us-lax-wg-101", "us lax"), Some(true));
+        assert_eq!(at("us-lax-wg-101", "us lax us-lax-wg-101"), Some(true));
+        assert_eq!(at("us-lax-wg-101", "us-lax-wg-10"), Some(false));
+        assert_eq!(at("se-got-wg-001 in Gothenburg, Sweden", "se got"), Some(true));
+        assert_eq!(at("us-nyc-wg-301", "us lax"), Some(false));
+        assert_eq!(at("CH#12", "ch"), None);
+        assert_eq!(at_location(None, "us"), None);
+        assert_eq!(city_of("us-lax-wg-101").as_deref(), Some("us lax"));
+        assert_eq!(pin_for("CH#12"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mullvad_chooses_the_server_first_and_moves_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("silence-vpn-{}", crate::index::Identity::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = dir.join("mullvad");
+        // Like the real one: `connect` refuses a location, the server is a separate setting.
+        std::fs::write(
+            &tool,
+            format!(
+                "#!/bin/sh\ncd '{}'\necho \"$*\" >> calls\ncase \"$1\" in\n relay) shift 3; echo \"$*\" | tr ' ' '-' > relay;;\n connect) [ \"$#\" = 2 ] || exit 2; touch on;;\n disconnect) rm -f on;;\n status) if [ -e on ]; then echo Connected; echo \"    Relay:  $(cat relay)-wg-001\"; else echo Disconnected; fi;;\nesac\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let t = shell_words::quote(tool.to_str().unwrap()).into_owned();
+        let cfg = VpnConfig::Command {
+            connect: format!("{t} connect --wait"),
+            disconnect: format!("{t} disconnect --wait"),
+            status: format!("{t} status"),
+            set_location: None,
+            connected_match: Some("Connected".into()),
+            connected_regex: None,
+            timeout_secs: Some(5),
+        };
+        let v = build("mullvad", &cfg).unwrap();
+        v.connect(Some("us lax")).unwrap();
+        assert_eq!(v.status().unwrap(), VpnStatus::Connected { server: Some("us-lax-wg-001".into()) });
+        assert!(v.switch("se got").unwrap());
+        assert_eq!(v.status().unwrap(), VpnStatus::Connected { server: Some("se-got-wg-001".into()) });
+        assert!(v.connect(Some("--help")).is_err());
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        assert!(calls.starts_with("relay set location us lax\nconnect --wait\n"), "{calls}");
+        assert!(!calls.contains("disconnect"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn mullvad_servers_and_their_proxies() {
+        let list = "USA (us)\n\tLos Angeles, CA (lax) @ 34.05224°N, -118.24368°W\n\t\tus-lax-wg-002 (1.2.3.4, 2a04::1) - hosted by x (rented)\n\t\tus-lax-wg-101 (1.2.3.5) - hosted by x (rented)\n";
+        assert_eq!(parse_relays(list), ["us-lax-wg-002", "us-lax-wg-101"]);
+        assert_eq!(mullvad_proxy("us-lax-wg-002").as_deref(), Some("us-lax-wg-socks5-002.relays.mullvad.net:1080"));
+        assert_eq!(mullvad_proxy("us-lax-br-001"), None);
+        let other = CommandVpn::new("p", "protonvpn-cli connect", "x", "x", Some("Connected"), None, Duration::from_secs(5)).unwrap();
+        assert_eq!(other.browser_proxy("us-lax-wg-002"), None);
     }
 
     #[test]

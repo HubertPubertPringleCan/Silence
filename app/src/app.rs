@@ -115,6 +115,11 @@ impl Backends {
         self.vaults.get(name).cloned().ok_or_else(|| format!("unknown vault {name:?}"))
     }
 
+    /// The VPN Silence connected last, when it's another one than `now`.
+    fn previous_vpn(&self, index: &Index, now: &str) -> Option<Arc<dyn VpnProvider>> {
+        index.last_vpn().filter(|(n, _)| *n != now).and_then(|(n, _)| self.vpns.get(n).cloned())
+    }
+
     pub fn alias(&self, name: &str) -> Result<Arc<dyn AliasProvider>, String> {
         let mut map = self.aliases.lock().unwrap();
         if let Some(a) = map.get(name) {
@@ -260,6 +265,8 @@ pub struct NewForm {
     pub browser: Option<String>,
     pub use_vpn: bool,
     pub location: String,
+    /// Keep this server for the site.
+    pub pin: bool,
     pub passphrase: bool,
     pub length: usize,
     pub symbols: bool,
@@ -288,6 +295,7 @@ impl NewForm {
             browser: None,
             use_vpn: vpn_available && cfg.defaults.use_vpn_for_new,
             location: String::new(),
+            pin: true,
             passphrase: false,
             length: cfg.defaults.password_length.clamp(8, 128),
             symbols: true,
@@ -320,6 +328,8 @@ pub struct App {
     pub b: Arc<Backends>,
     pub index: Arc<Mutex<Index>>,
     pub identities: Vec<Identity>,
+    /// How sign-ups went.
+    pub signup_log: Vec<silence_core::signup::Attempt>,
     index_dirty: bool,
     pub load_error: Option<String>,
     pub tab: Tab,
@@ -417,6 +427,7 @@ impl App {
             paths,
             index: Arc::new(Mutex::new(Index::in_memory(vec![]))),
             identities: vec![],
+            signup_log: vec![],
             index_dirty: false,
             load_error,
             tab: Tab::Identities,
@@ -504,6 +515,12 @@ impl App {
                 if let Some(n) = t.split('-').nth(1).and_then(|n| n.parse::<usize>().ok()) {
                     app.guide.step = n;
                 }
+                // `guide-0-maximum`: that level on the first page.
+                app.guide.level = t.split('-').nth(2).and_then(silence_core::level::Level::from_key);
+                // `guide-0-maximum-use`: as if its button was pressed (checks that it's saved).
+                if t.ends_with("-use") {
+                    app.use_level();
+                }
             }
             Some("browsers") => app.tab = Tab::Browsers,
             Some("setup") => {
@@ -529,8 +546,10 @@ impl App {
         self.mail_report = silence_core::mail::MailReport::load(&paths.mail_report());
         self.mail_cfg = cfg.mail.clone();
         self.experienced = cfg.gui.experience == "experienced";
-        // First start: open the guide.
-        if !cfg.gui.guide_done && index.identities().is_empty() && self.screenshot.is_none() {
+        // First start: open the guide. Its first page asks how anonymous the person wants to be,
+        // also once for those who used Silence before it asked.
+        let first = !cfg.gui.guide_done && index.identities().is_empty();
+        if (first || cfg.gui.anonymity.is_empty()) && self.screenshot.is_none() {
             self.tab = Tab::Guide;
         }
         self.b = Arc::new(Backends::real(cfg, &paths, None));
@@ -555,6 +574,7 @@ impl App {
         let ids_for_report = ids.clone();
         let mut index = Index::in_memory(ids);
         let _ = index.set_last_real_ip(demo::DEMO_REAL_IP);
+        let _ = index.update_signup_log(|l| *l = demo::signup_log());
         let profiles_dir = self.paths.as_ref().map(|p| p.profiles_dir()).unwrap_or_else(std::env::temp_dir);
         self.b = Arc::new(Backends::demo(cfg, profiles_dir, vault));
         self.vpn_choice = Some("mullvad".into());
@@ -611,14 +631,22 @@ impl App {
     }
 
     fn reload_index(&mut self) {
+        let mut log_error = None;
         match self.index.try_lock() {
             Ok(mut idx) => {
                 let _ = idx.reload();
                 self.index_mtime = idx.modified();
                 self.identities = idx.identities().to_vec();
+                match idx.signup_log() {
+                    Ok(l) => self.signup_log = l,
+                    Err(e) => log_error = Some(e.to_string()),
+                }
                 self.index_dirty = false;
             }
             Err(_) => self.index_dirty = true,
+        }
+        if let Some(e) = log_error {
+            self.say(format!("The sign-up log can't be read: {e}"), NoticeLevel::Warn);
         }
     }
 
@@ -890,6 +918,7 @@ impl App {
             site: form.site.clone(),
             use_vpn: form.use_vpn,
             vpn_location: (!form.location.trim().is_empty()).then(|| form.location.trim().to_string()),
+            pin_server: form.pin,
             open_browser: form.open_browser,
             browser: form.browser.clone(),
             password: form.password_mode(),
@@ -909,15 +938,19 @@ impl App {
                 Ok(a) => a,
                 Err(e) => return tx.send(Msg::NewFinished(fail(e))),
             };
+            let previous = vpn_name.as_deref().and_then(|n| b.previous_vpn(&idx.lock().unwrap(), n));
             let vpn = vpn_name.and_then(|n| b.vpns.get(&n).cloned());
             let svc = Services {
                 alias: alias.as_ref(),
                 vault: vault.as_ref(),
                 vpn: vpn.as_deref(),
+                previous_vpn: None,
+                per_browser: b.cfg.defaults.per_browser_server,
                 browser: Some(b.launcher.as_ref()),
                 ip: b.ip.as_ref(),
                 require_ip_change: b.cfg.ip_check.require_change,
             };
+            let svc = Services { previous_vpn: previous.as_deref(), ..svc };
             let ptx = tx.clone();
             let mut progress = move |s: Step, st: StepState| ptx.send(Msg::Step(s, st));
             let result = {
@@ -942,6 +975,8 @@ impl App {
                 alias: alias.as_ref(),
                 vault: vault.as_ref(),
                 vpn: None,
+                previous_vpn: None,
+                per_browser: b.cfg.defaults.per_browser_server,
                 browser: Some(b.launcher.as_ref()),
                 ip: b.ip.as_ref(),
                 require_ip_change: b.cfg.ip_check.require_change,
@@ -1086,14 +1121,23 @@ impl App {
 
     pub fn open_identity(&mut self, domain: &str) {
         let domain = domain.to_string();
-        let vpn_name = self.vpn_choice.clone();
+        let own = self.identities.iter().find(|i| i.domain == domain).and_then(|i| i.route.vpn.clone());
+        if let Some(n) = own.as_ref().filter(|n| !self.b.vpns.contains_key(*n)) {
+            self.say(format!("{domain} uses the VPN {n:?}, which isn't set up any more. Choose another under VPN."), NoticeLevel::Bad);
+            return;
+        }
+        let vpn_name = own.or_else(|| self.vpn_choice.clone());
+        let shown = self.vpn_choice.clone();
         let always_vpn = self.always_vpn;
         self.say(format!("Opening {domain}…"), NoticeLevel::Info);
         self.spawn(move |tx, b, idx| {
             let vpn = vpn_name.as_ref().and_then(|n| b.vpns.get(n).cloned());
+            let previous = vpn_name.as_deref().and_then(|n| b.previous_vpn(&idx.lock().unwrap(), n));
             let svc = OpenServices {
                 browser: b.launcher.as_ref(),
                 vpn: vpn.as_deref(),
+                previous_vpn: previous.as_deref(),
+                per_browser: b.cfg.defaults.per_browser_server,
                 ip: b.ip.as_ref(),
                 require_ip_change: b.cfg.ip_check.require_change,
                 always_vpn,
@@ -1115,7 +1159,7 @@ impl App {
                 Err(e) => tx.notice(e.to_string(), NoticeLevel::Bad),
             }
             tx.send(Msg::IndexChanged);
-            if let Some(n) = &vpn_name {
+            if let Some(n) = &shown {
                 tx.send(Msg::Vpn(vpn_status_of(&b, n)));
             }
         });
@@ -1138,6 +1182,28 @@ impl App {
             ident.phone_label = if on && !label.is_empty() { Some(label.to_string()) } else { None };
             self.save_identity(ident);
         }
+    }
+
+    /// The VPN and server an identity keeps ("" = any server).
+    pub fn set_route(&mut self, domain: &str, vpn: Option<String>, location: &str) {
+        if let Some(mut ident) = self.identities.iter().find(|i| i.domain == domain).cloned() {
+            ident.route.vpn = vpn;
+            ident.route.location = (!location.trim().is_empty()).then(|| location.trim().to_string());
+            self.save_identity(ident);
+        }
+    }
+
+    /// "How did it go?"
+    pub fn record_outcome(&mut self, domain: &str, outcome: silence_core::signup::Outcome, note: String) {
+        let domain = domain.to_string();
+        self.spawn(move |tx, _, idx| {
+            let r = idx.lock().unwrap().record_outcome(&domain, outcome, &note);
+            match r {
+                Ok(()) => tx.notice(format!("Noted for {domain}: {}", outcome.label()), NoticeLevel::Good),
+                Err(e) => tx.notice(e.to_string(), NoticeLevel::Bad),
+            }
+            tx.send(Msg::IndexChanged);
+        });
     }
 
     pub fn set_use_vpn(&mut self, domain: &str, on: bool) {
@@ -1209,10 +1275,11 @@ impl App {
             let Some(vpn) = b.vpns.get(&name).cloned() else { return tx.send(Msg::VpnIdle) };
             let r = {
                 let mut index = idx.lock().unwrap();
-                flow::secure_connection(&mut index, vpn.as_ref(), b.ip.as_ref(), None, b.cfg.ip_check.require_change, false)
+                let previous = b.previous_vpn(&index, &name);
+                flow::secure_connection(&mut index, vpn.as_ref(), previous.as_deref(), b.ip.as_ref(), None, b.cfg.ip_check.require_change, false)
             };
             match r {
-                Ok(d) => tx.notice(d, NoticeLevel::Good),
+                Ok(s) => tx.notice(s.detail, NoticeLevel::Good),
                 Err(e) => tx.notice(e.to_string(), NoticeLevel::Bad),
             }
             tx.send(Msg::Vpn(vpn_status_of(&b, &name)));

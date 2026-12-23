@@ -10,6 +10,7 @@ use silence_core::flow::{Step, StepState};
 use silence_core::fsutil::{format_date, now_unix};
 use silence_core::index::Identity;
 use silence_core::password::entropy_bits;
+use silence_core::signup::{self, Attempt, Outcome};
 use silence_core::vault::VaultState;
 use silence_core::vpn::VpnStatus;
 
@@ -26,6 +27,9 @@ enum Action {
     SetBrowser(String, String),
     SetUseVpn(String, bool),
     SetPhone(String, bool, String),
+    /// Site, VPN (`None` = the default), server or place (empty = any).
+    SetRoute(String, Option<String>, String),
+    Went(String, Outcome, String),
     RefreshStats,
     VpnConnect,
     VpnDisconnect,
@@ -144,6 +148,8 @@ impl App {
             Action::SetBrowser(d, k) => self.set_browser(&d, &k),
             Action::SetUseVpn(d, on) => self.set_use_vpn(&d, on),
             Action::SetPhone(d, on, label) => self.set_phone(&d, on, &label),
+            Action::SetRoute(d, vpn, at) => self.set_route(&d, vpn, &at),
+            Action::Went(d, o, note) => self.record_outcome(&d, o, note),
             Action::RefreshStats => self.refresh_stats(),
             Action::VpnConnect => self.vpn_connect(),
             Action::VpnDisconnect => self.vpn_disconnect(),
@@ -195,7 +201,10 @@ impl App {
                 ui.horizontal(|ui| {
                     theme::logo(ui);
                     ui.label(RichText::new("Silence").size(18.0).strong());
-                    ui.label(muted("private identities"));
+                    // Makes room for the VPN's server name on the right.
+                    if ctx.content_rect().width() >= 1400.0 {
+                        ui.label(muted("private identities"));
+                    }
                     ui.add_space(18.0);
                     for (tab, label) in [
                         (Tab::Guide, "Get started"),
@@ -494,6 +503,13 @@ impl App {
         });
         ui.add_space(8.0);
 
+        // A sign-up without an answer asks first; the results move further down once there is one.
+        let waiting = self.signup_log.iter().any(|a| a.site == i.domain && a.outcome.is_none());
+        if waiting {
+            card(ui, |ui| outcome_ui(ui, &i.domain, &self.signup_log, acts));
+            ui.add_space(8.0);
+        }
+
         card(ui, |ui| {
             section(ui, "Login");
             egui::Grid::new("login").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
@@ -545,6 +561,11 @@ impl App {
                     acts.push(Action::SetUseVpn(i.domain.clone(), v));
                 }
                 ui.end_row();
+                if v || self.always_vpn {
+                    ui.label(muted("Server"));
+                    self.server_row(ui, i, acts);
+                    ui.end_row();
+                }
                 ui.label(muted("Phone"));
                 ui.vertical(|ui| {
                     let mut needs = i.needs_phone;
@@ -573,6 +594,11 @@ impl App {
             }
         });
         ui.add_space(8.0);
+
+        if !waiting {
+            card(ui, |ui| outcome_ui(ui, &i.domain, &self.signup_log, acts));
+            ui.add_space(8.0);
+        }
 
         self.site_breach_card(ui, i, acts);
         ui.add_space(8.0);
@@ -608,6 +634,56 @@ impl App {
         });
     }
 
+    /// The VPN and server this identity keeps.
+    fn server_row(&mut self, ui: &mut Ui, i: &Identity, acts: &mut Vec<Action>) {
+        let pinned = i.route.location.clone().unwrap_or_default();
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                if self.b.vpns.len() > 1 || i.route.vpn.as_ref().is_some_and(|n| !self.b.vpns.contains_key(n)) {
+                    let shown = i.route.vpn.clone().unwrap_or_else(|| "Default VPN".into());
+                    egui::ComboBox::from_id_salt(("route-vpn", i.domain.as_str())).selected_text(shown).show_ui(ui, |ui| {
+                        if ui.selectable_label(i.route.vpn.is_none(), "Default VPN").clicked() {
+                            acts.push(Action::SetRoute(i.domain.clone(), None, String::new()));
+                        }
+                        for n in self.b.vpns.keys() {
+                            if ui.selectable_label(i.route.vpn.as_ref() == Some(n), n).clicked() {
+                                acts.push(Action::SetRoute(i.domain.clone(), Some(n.clone()), String::new()));
+                            }
+                        }
+                    });
+                }
+                // The text being typed; follows the saved value when that changes.
+                let id = egui::Id::new(("route-at", i.domain.as_str()));
+                let (from, mut text) = ui.data_mut(|d| d.get_temp::<(String, String)>(id)).filter(|(from, _)| *from == pinned).unwrap_or((pinned.clone(), pinned.clone()));
+                let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text("any server").desired_width(170.0));
+                r.clone().on_hover_text("A place like \"us lax\" or one server like \"us-lax-wg-101\"");
+                ui.data_mut(|d| d.insert_temp(id, (from, text.clone())));
+                if r.lost_focus() && text.trim() != pinned {
+                    acts.push(Action::SetRoute(i.domain.clone(), i.route.vpn.clone(), text.trim().to_string()));
+                }
+                let used = i.route.used_server.as_deref().and_then(silence_core::vpn::pin_for).filter(|s| *s != pinned);
+                if let Some(s) = used {
+                    if ui.small_button(format!("Keep {s}")).on_hover_text("The server used last time").clicked() {
+                        acts.push(Action::SetRoute(i.domain.clone(), i.route.used_vpn.clone(), s));
+                    }
+                }
+                if !pinned.is_empty() && ui.small_button("Use any").clicked() {
+                    acts.push(Action::SetRoute(i.domain.clone(), i.route.vpn.clone(), String::new()));
+                }
+            });
+            let mut text = match (&pinned[..], i.route.timezone.as_deref()) {
+                ("", _) => "Not fixed: whichever server the VPN is on.".to_string(),
+                (_, Some(tz)) => format!("Always this one, with the browser's time zone set to {tz}."),
+                (_, None) => "Always this one.".to_string(),
+            };
+            if !pinned.is_empty() && i.route.proxy.is_some() {
+                text.push_str(" Only this browser goes there; other open sites keep theirs.");
+            }
+            ui.label(muted(text));
+            ui.label(muted("A change counts the next time the site's browser starts, so close its window first."));
+        });
+    }
+
     // ------------------------------------------------------------ new identity
 
     fn new_form_ui(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
@@ -615,6 +691,7 @@ impl App {
         let browsers: Vec<(String, String)> = self.b.profiles.browsers.iter().map(|b| (b.key.clone(), b.name.clone())).collect();
         let default_browser = self.b.profiles.default_key().map(str::to_string);
         let vpn_choice = self.vpn_choice.clone();
+        let log = &self.signup_log;
         let Some(f) = self.form.as_mut() else { return };
         let locked = f.running;
 
@@ -683,7 +760,9 @@ impl App {
                         if vpn_names.is_empty() {
                             ui.label(muted("(none set up)"));
                         } else if f.use_vpn {
-                            ui.add(egui::TextEdit::singleline(&mut f.location).hint_text("location (optional)").desired_width(150.0));
+                            ui.add(egui::TextEdit::singleline(&mut f.location).hint_text("any, or e.g. us lax").desired_width(130.0));
+                            ui.checkbox(&mut f.pin, "keep this server for the site")
+                                .on_hover_text("The account always shows up from the same place, so the site has less reason to ask for a phone number");
                         }
                     });
                     ui.end_row();
@@ -769,6 +848,8 @@ impl App {
                             }
                         });
                     });
+                    ui.add_space(8.0);
+                    card(ui, |ui| outcome_ui(ui, domain, log, acts));
                 }
                 FormResult::Exists(i) => {
                     let i = i.clone();
@@ -807,6 +888,8 @@ impl App {
 
     fn dashboard(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
         self.breach_panel(ui, acts);
+        ui.add_space(12.0);
+        self.signup_results(ui, acts);
         ui.add_space(12.0);
         let now = now_unix();
         let stale = self.b.cfg.gui.stale_days;
@@ -868,6 +951,55 @@ impl App {
                             self.tab = Tab::Identities;
                         }
                     });
+                    ui.end_row();
+                }
+            });
+        });
+    }
+
+    /// What worked and what didn't, by server, email domain, browser and time zone.
+    fn signup_results(&mut self, ui: &mut Ui, acts: &mut Vec<Action>) {
+        heading(ui, "Sign-up results");
+        let done = self.signup_log.iter().filter(|a| a.outcome.is_some()).count();
+        ui.label(muted("What you said about each sign-up, next to what was used. Kept only on this computer."));
+        ui.add_space(8.0);
+        card(ui, |ui| {
+            let waiting: Vec<&Attempt> = self.signup_log.iter().filter(|a| a.outcome.is_none()).collect();
+            if !waiting.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("How did it go with:");
+                    for a in waiting {
+                        if ui.small_button(&a.site).clicked() {
+                            acts.push(Action::Select(a.site.clone()));
+                            self.tab = Tab::Identities;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+            }
+            if done == 0 {
+                ui.label(muted("No results yet. After a sign-up, say how it went on the identity's page."));
+                return;
+            }
+            egui::Grid::new("signups").num_columns(7).striped(true).spacing([20.0, 7.0]).show(ui, |ui| {
+                for h in ["", "Used", "Worked", "CAPTCHA", "Number", "Blocked", ""] {
+                    ui.label(RichText::new(h).color(MUTED).strong().size(12.0));
+                }
+                ui.end_row();
+                let mut last = "";
+                for t in signup::tallies(&self.signup_log) {
+                    ui.label(muted(if t.factor == last { "" } else { t.factor }));
+                    last = t.factor;
+                    ui.label(RichText::new(&t.value).strong());
+                    let count = |ui: &mut Ui, n: usize, c: Color32| {
+                        ui.label(RichText::new(if n == 0 { "–".into() } else { n.to_string() }).color(if n == 0 { MUTED } else { c }));
+                    };
+                    count(ui, t.worked, GOOD);
+                    count(ui, t.captcha, GOOD);
+                    count(ui, t.number, WARN);
+                    count(ui, t.blocked, BAD);
+                    let sum = format!("{} of {} worked", t.ok(), t.total());
+                    ui.label(muted(if t.total() < signup::ENOUGH { format!("{sum} (too few to tell)") } else { sum }));
                     ui.end_row();
                 }
             });
@@ -1657,6 +1789,60 @@ fn stat(ui: &mut Ui, label: &str, n: u64, color: Color32) {
             ui.label(muted(label));
         });
     });
+}
+
+fn outcome_color(o: Outcome) -> Color32 {
+    match o {
+        Outcome::Worked | Outcome::Captcha => GOOD,
+        Outcome::Number => WARN,
+        Outcome::Blocked => BAD,
+    }
+}
+
+/// "How did it go?" for one site: the answer buttons, what was said before and what differed.
+fn outcome_ui(ui: &mut Ui, domain: &str, log: &[Attempt], acts: &mut Vec<Action>) {
+    let mine: Vec<&Attempt> = log.iter().filter(|a| a.site == domain && a.outcome.is_some()).collect();
+    let waiting = log.iter().any(|a| a.site == domain && a.outcome.is_none());
+    section(ui, if waiting || mine.is_empty() { "How did the sign-up go?" } else { "Sign-up results" });
+    let start = mine.len().saturating_sub(5);
+    for a in &mine[start..] {
+        let Some(o) = a.outcome else { continue };
+        ui.horizontal_wrapped(|ui| {
+            pill(ui, o.label(), outcome_color(o));
+            ui.label(muted(format!("{}{}", if a.later { "later, " } else { "" }, format_date(a.outcome_at.unwrap_or(a.at)))));
+            if !a.note.is_empty() {
+                ui.label(&a.note);
+            }
+        });
+    }
+    if let Some(a) = mine.last() {
+        if let Some(c) = signup::compare(a, log) {
+            let other = format!("{} ({})", c.with.site, c.with.outcome.map(|o| o.label().to_lowercase()).unwrap_or_default());
+            if c.differences.is_empty() {
+                ui.label(muted(format!("Nothing Silence keeps track of was different from {other}.")));
+            } else {
+                ui.label(muted(format!("Different from {other}:")));
+                for (what, here, there) in &c.differences {
+                    ui.label(format!("    {what}: {here}, there {there}"));
+                }
+            }
+        }
+    }
+    ui.add_space(4.0);
+    if !waiting && !mine.is_empty() {
+        ui.label(muted("Did something change since?"));
+    }
+    let id = egui::Id::new(("went-note", domain));
+    let mut note = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_default();
+    ui.add(egui::TextEdit::singleline(&mut note).hint_text("note (optional), e.g. asked after the email code").desired_width(360.0));
+    ui.horizontal_wrapped(|ui| {
+        for o in Outcome::ALL {
+            if ui.button(RichText::new(o.label()).color(outcome_color(o))).clicked() {
+                acts.push(Action::Went(domain.to_string(), o, std::mem::take(&mut note)));
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, note));
 }
 
 fn summary(ui: &mut Ui, label: &str, value: String, color: Color32) {

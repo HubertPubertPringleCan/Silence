@@ -10,6 +10,7 @@ use silence_core::domain::normalize_site;
 use silence_core::flow::{self, NewOptions, NewOutcome, OpenServices, Services, Step, StepState};
 use silence_core::fsutil::{format_date, now_unix};
 use silence_core::index::Index;
+use silence_core::signup::{self, Outcome};
 use silence_core::password::{self, PasswordMode, PasswordSpec};
 use silence_core::vault::{VaultBackend, VaultState};
 use silence_core::vpn::{VpnProvider, VpnStatus};
@@ -93,6 +94,31 @@ enum Cmd {
         /// Remove the mark.
         #[arg(long)]
         clear: bool,
+    },
+    /// The VPN and server a site always uses. Without options: show it.
+    Server {
+        site: String,
+        /// A place or one server, e.g. `us lax` or `us-lax-wg-101`.
+        location: Vec<String>,
+        /// Use this VPN entry for the site instead of the default.
+        #[arg(long)]
+        vpn: Option<String>,
+        /// Back to any server of the default VPN.
+        #[arg(long, conflicts_with_all = ["location", "vpn"])]
+        any: bool,
+    },
+    /// Say how a sign-up went: worked, captcha, number or blocked.
+    Result {
+        site: String,
+        #[arg(value_parser = parse_outcome)]
+        outcome: Outcome,
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// What worked and what didn't, by server, email domain, browser and time zone.
+    Results {
+        #[arg(long)]
+        json: bool,
     },
     /// All identities.
     List {
@@ -370,6 +396,7 @@ fn run(cli: Cli) -> Result<()> {
                 site,
                 use_vpn: !no_vpn && (vpn || ctx.cfg.vpn_required(d.use_vpn_for_new)),
                 vpn_location: location,
+                pin_server: true,
                 open_browser: !no_browser,
                 browser,
                 password: mode,
@@ -417,6 +444,29 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+        Cmd::Server { site, location, vpn, any } => server_cmd(&Ctx::load()?, &site, &location.join(" "), vpn, any),
+        Cmd::Result { site, outcome, note } => {
+            let ctx = Ctx::load()?;
+            let domain = normalize_site(&site)?;
+            let mut index = ctx.index()?;
+            index.record_outcome(&domain, outcome, &note)?;
+            println!("{domain}: {}", outcome.label());
+            let log = index.signup_log()?;
+            let last = log.iter().rev().find(|a| a.site == domain && a.outcome.is_some());
+            if let Some(c) = last.and_then(|a| signup::compare(a, &log)) {
+                let other = format!("{} ({})", c.with.site, c.with.outcome.map(|o| o.label().to_lowercase()).unwrap_or_default());
+                if c.differences.is_empty() {
+                    println!("Nothing Silence keeps track of was different from {other}.");
+                } else {
+                    println!("Different from {other}:");
+                    for (what, here, there) in &c.differences {
+                        println!("  {what}: {here}, there {there}");
+                    }
+                }
+            }
+            Ok(())
+        }
+        Cmd::Results { json } => results_cmd(&Ctx::load()?, json),
         Cmd::List { json } => list_cmd(&Ctx::load()?, json),
         Cmd::Open { site, browser, allow_same_ip } => open_cmd(&Ctx::load()?, &site, browser.as_deref(), allow_same_ip),
         Cmd::Disable { site } => toggle_cmd(&Ctx::load()?, &site, false),
@@ -571,15 +621,18 @@ fn new_cmd(ctx: &Ctx, opts: NewOptions, provider: Option<String>, vault: Option<
     let vpn = if opts.use_vpn { services::default_vpn(cfg)? } else { None };
     let ip = services::ip_checker(cfg)?;
     let launcher = ctx.launcher();
+    let mut index = ctx.index()?;
+    let previous = vpn.as_ref().and_then(|v| services::previous_vpn(cfg, &index, v.name()));
     let svc = Services {
         alias: alias.as_ref(),
         vault: vault.as_ref(),
         vpn: vpn.as_deref(),
+        previous_vpn: previous.as_deref(),
+        per_browser: cfg.defaults.per_browser_server,
         browser: Some(&launcher),
         ip: &ip,
         require_ip_change: cfg.ip_check.require_change,
     };
-    let mut index = ctx.index()?;
     let mut progress = print_step;
     let mut result = flow::run_new(&mut index, &svc, &opts, &mut progress);
 
@@ -652,6 +705,65 @@ fn browsers_cmd(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
+fn parse_outcome(s: &str) -> std::result::Result<Outcome, String> {
+    Ok(match s {
+        "worked" => Outcome::Worked,
+        "captcha" => Outcome::Captcha,
+        "number" | "phone" => Outcome::Number,
+        "blocked" => Outcome::Blocked,
+        _ => return Err("use worked, captcha, number or blocked".into()),
+    })
+}
+
+fn server_cmd(ctx: &Ctx, site: &str, location: &str, vpn: Option<String>, any: bool) -> Result<()> {
+    let mut index = ctx.index()?;
+    let domain = normalize_site(site)?;
+    if index.find(&domain).is_none() {
+        bail!("no identity for {domain}");
+    }
+    if let Some(n) = &vpn {
+        services::vpn_provider(&ctx.cfg, n)?;
+    }
+    let vpn_changed = vpn.is_some();
+    if any || vpn_changed || !location.is_empty() {
+        index.update(&domain, |i| {
+            if any || vpn.is_some() {
+                i.route.vpn = vpn;
+            }
+            i.route.location = (!location.is_empty()).then(|| location.to_string());
+        })?;
+    }
+    let r = &index.find(&domain).ok_or_else(|| anyhow!("no identity for {domain}"))?.route;
+    println!("{domain}: {} on {}", r.location.as_deref().unwrap_or("any server"), r.vpn.as_deref().unwrap_or("the default VPN"));
+    if any || vpn_changed || !location.is_empty() {
+        println!("Counts the next time the site's browser starts: close its window first.");
+    }
+    Ok(())
+}
+
+fn results_cmd(ctx: &Ctx, json: bool) -> Result<()> {
+    let log = ctx.index()?.signup_log()?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&log)?);
+        return Ok(());
+    }
+    let waiting: Vec<&str> = log.iter().filter(|a| a.outcome.is_none()).map(|a| a.site.as_str()).collect();
+    if !waiting.is_empty() {
+        println!("No answer yet for: {} (silence result <site> worked|captcha|number|blocked)", waiting.join(", "));
+    }
+    let tallies = signup::tallies(&log);
+    if tallies.is_empty() {
+        println!("No results yet.");
+        return Ok(());
+    }
+    println!("{:<14} {:<26} {:>6} {:>7} {:>6} {:>7}", "", "USED", "WORKED", "CAPTCHA", "NUMBER", "BLOCKED");
+    for t in tallies {
+        let few = if t.total() < signup::ENOUGH { "  too few to tell" } else { "" };
+        println!("{:<14} {:<26} {:>6} {:>7} {:>6} {:>7}{few}", t.factor, t.value, t.worked, t.captcha, t.number, t.blocked);
+    }
+    Ok(())
+}
+
 fn list_cmd(ctx: &Ctx, json: bool) -> Result<()> {
     let index = ctx.index()?;
     if json {
@@ -687,12 +799,15 @@ fn open_cmd(ctx: &Ctx, site: &str, browser: Option<&str>, allow_same_ip: bool) -
     let mut index = ctx.index()?;
     let domain = normalize_site(site)?;
     let ident = index.find(&domain).cloned().ok_or_else(|| anyhow!("no identity for {domain}; make one with: silence new {domain}"))?;
-    let vpn = if ctx.cfg.vpn_required(ident.use_vpn) { services::default_vpn(&ctx.cfg)? } else { None };
+    let vpn = if ctx.cfg.vpn_required_for(&ident) { services::vpn_for(&ctx.cfg, &ident.route)? } else { None };
+    let previous = vpn.as_ref().and_then(|v| services::previous_vpn(&ctx.cfg, &index, v.name()));
     let ip = services::ip_checker(&ctx.cfg)?;
     let launcher = ctx.launcher();
     let svc = OpenServices {
         browser: &launcher,
         vpn: vpn.as_deref(),
+        previous_vpn: previous.as_deref(),
+        per_browser: ctx.cfg.defaults.per_browser_server,
         ip: &ip,
         require_ip_change: ctx.cfg.ip_check.require_change,
         always_vpn: ctx.cfg.defaults.always_vpn,
@@ -807,9 +922,10 @@ fn vpn_cmd(ctx: &Ctx, action: VpnCmd) -> Result<()> {
             let vpn = pick(name)?;
             let mut index = ctx.index()?;
             let ip = services::ip_checker(&ctx.cfg)?;
-            let detail =
-                flow::secure_connection(&mut index, vpn.as_ref(), &ip, location.as_deref(), ctx.cfg.ip_check.require_change, false)?;
-            println!("{detail}");
+            let previous = services::previous_vpn(&ctx.cfg, &index, vpn.name());
+            let require = ctx.cfg.ip_check.require_change;
+            let s = flow::secure_connection(&mut index, vpn.as_ref(), previous.as_deref(), &ip, location.as_deref(), require, false)?;
+            println!("{}", s.detail);
             Ok(())
         }
         VpnCmd::Disconnect { name } => {

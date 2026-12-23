@@ -7,7 +7,7 @@ use crate::browser::{BrowserLauncher, Family, ProfileLauncher};
 use crate::config::{Config, Paths};
 use crate::domain::normalize_site;
 use crate::flow::{self, NewOptions, NewOutcome, OpenServices, Services, Step, StepState};
-use crate::index::Index;
+use crate::index::{Identity, Index};
 use crate::ipcheck::IpChecker;
 use crate::password::{PasswordMode, PasswordSpec};
 use crate::vault::{VaultBackend, VaultState};
@@ -200,17 +200,30 @@ impl Host {
     }
 
     /// VPN check before anything is filled or created. `Ok(Some(text))` describes it.
-    fn ensure_vpn(&mut self, uses_vpn: bool, override_same_ip: bool) -> std::result::Result<Option<String>, Value> {
-        if !self.cfg.vpn_required(uses_vpn) {
+    fn ensure_vpn(&mut self, ident: &Identity) -> std::result::Result<Option<String>, Value> {
+        if !self.cfg.vpn_required_for(ident) {
             if self.cfg.defaults.always_vpn && self.vpn.is_none() {
                 return Ok(Some("no VPN is set up in Silence".into()));
             }
             return Ok(None);
         }
-        let vpn = self.vpn.as_deref().expect("vpn_required implies a VPN");
-        flow::secure_connection(&mut self.index, vpn, self.ip.as_ref(), None, self.cfg.ip_check.require_change, override_same_ip)
-            .map(Some)
-            .map_err(|e| json!({ "ok": false, "code": "vpn", "error": e.to_string(), "has_identity": true }))
+        let r = self.own_vpn(ident).and_then(|own| {
+            let vpn = own.as_deref().or(self.vpn.as_deref()).ok_or_else(|| Error::Config("no VPN is set up".into()))?;
+            let previous = services::previous_vpn(&self.cfg, &self.index, vpn.name());
+            // A browser on its own server doesn't need the computer to move.
+            let location = ident.route.location.as_deref().filter(|_| ident.route.proxy.is_none());
+            let require = self.cfg.ip_check.require_change;
+            flow::secure_connection(&mut self.index, vpn, previous.as_deref(), self.ip.as_ref(), location, require, false)
+        });
+        r.map(|s| Some(s.detail)).map_err(|e| json!({ "ok": false, "code": "vpn", "error": e.to_string(), "has_identity": true }))
+    }
+
+    /// The identity's own VPN, when it isn't the default one.
+    fn own_vpn(&self, ident: &Identity) -> Result<Option<Box<dyn VpnProvider>>> {
+        match &ident.route.vpn {
+            Some(n) if self.vpn.as_ref().is_none_or(|v| v.name() != n) => services::vpn_provider(&self.cfg, n).map(Some),
+            _ => Ok(None),
+        }
     }
 
     fn lookup(&mut self, site: &str, existed: bool) -> Value {
@@ -223,7 +236,7 @@ impl Host {
         };
         let tor = ident.browser_family == Some(Family::Tor);
         let vpn = if tor { None } else {
-            match self.ensure_vpn(ident.use_vpn, false) {
+            match self.ensure_vpn(&ident) {
                 Ok(v) => v,
                 Err(e) => return e,
             }
@@ -307,6 +320,7 @@ impl Host {
             site: host.clone(),
             use_vpn: self.cfg.vpn_required(d.use_vpn_for_new),
             vpn_location: None,
+            pin_server: true,
             open_browser: false,
             browser: None,
             password: PasswordMode::Chars(PasswordSpec { length: d.password_length.clamp(8, 128), ..Default::default() }),
@@ -318,10 +332,13 @@ impl Host {
             (self.cfg.defaults.always_vpn && self.vpn.is_none()).then(|| "no VPN is set up in Silence".to_string());
         let result = {
             let vault = self.vaults[&vault_name].as_ref();
+            let previous = self.vpn.as_ref().and_then(|v| services::previous_vpn(&self.cfg, &self.index, v.name()));
             let svc = Services {
                 alias: alias.as_ref(),
                 vault,
                 vpn: self.vpn.as_deref(),
+                previous_vpn: previous.as_deref(),
+            per_browser: self.cfg.defaults.per_browser_server,
                 browser: None,
                 ip: self.ip.as_ref(),
                 require_ip_change: self.cfg.ip_check.require_change,
@@ -363,9 +380,18 @@ impl Host {
 
     fn open_isolated(&mut self, req: &Value) -> Value {
         let site = req.get("site").and_then(|s| s.as_str()).unwrap_or("");
+        let ident = normalize_site(site).ok().and_then(|d| self.index.find(&d).cloned());
+        let own = match ident.as_ref().map(|i| self.own_vpn(i)).transpose() {
+            Ok(v) => v.flatten(),
+            Err(e) => return fail("vpn", e),
+        };
+        let vpn = own.as_deref().or(self.vpn.as_deref());
+        let previous = vpn.and_then(|v| services::previous_vpn(&self.cfg, &self.index, v.name()));
         let svc = OpenServices {
             browser: self.launcher.as_ref(),
-            vpn: self.vpn.as_deref(),
+            vpn,
+            previous_vpn: previous.as_deref(),
+            per_browser: self.cfg.defaults.per_browser_server,
             ip: self.ip.as_ref(),
             require_ip_change: self.cfg.ip_check.require_change,
             always_vpn: self.cfg.defaults.always_vpn,
@@ -382,8 +408,9 @@ impl Host {
 
     fn vpn_connect(&mut self) -> Value {
         let Some(vpn) = self.vpn.as_deref() else { return fail("vpn", "no VPN is set up in Silence") };
-        match flow::secure_connection(&mut self.index, vpn, self.ip.as_ref(), None, self.cfg.ip_check.require_change, false) {
-            Ok(d) => json!({ "ok": true, "detail": d }),
+        let previous = services::previous_vpn(&self.cfg, &self.index, vpn.name());
+        match flow::secure_connection(&mut self.index, vpn, previous.as_deref(), self.ip.as_ref(), None, self.cfg.ip_check.require_change, false) {
+            Ok(s) => json!({ "ok": true, "detail": s.detail }),
             Err(e) => fail("vpn", e),
         }
     }

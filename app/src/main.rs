@@ -37,6 +37,10 @@ fn main() -> eframe::Result<()> {
         .with_inner_size([1240.0, 780.0])
         .with_min_inner_size([900.0, 560.0]);
     if screenshot.is_some() {
+        // SILENCE_SHOT_HEIGHT: a taller picture, to see a whole page.
+        if let Some(h) = std::env::var("SILENCE_SHOT_HEIGHT").ok().and_then(|v| v.parse().ok()) {
+            viewport = viewport.with_inner_size([1240.0, h]);
+        }
         viewport = viewport.with_active(false);
         #[cfg(target_os = "windows")]
         {

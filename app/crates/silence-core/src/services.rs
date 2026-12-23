@@ -66,6 +66,20 @@ pub fn default_vpn(cfg: &Config) -> Result<Option<Box<dyn VpnProvider>>> {
     cfg.default_vpn().map(|n| vpn_provider(cfg, n)).transpose()
 }
 
+/// The VPN for an identity: its own if it has one, else the default.
+pub fn vpn_for(cfg: &Config, route: &crate::index::Route) -> Result<Option<Box<dyn VpnProvider>>> {
+    match &route.vpn {
+        Some(n) => vpn_provider(cfg, n).map(Some),
+        None => default_vpn(cfg),
+    }
+}
+
+/// The VPN Silence connected last, when it's a different one: it has to go off first.
+pub fn previous_vpn(cfg: &Config, index: &crate::index::Index, now: &str) -> Option<Box<dyn VpnProvider>> {
+    let (last, _) = index.last_vpn().filter(|(n, _)| *n != now)?;
+    vpn_provider(cfg, last).ok()
+}
+
 pub fn ip_checker(cfg: &Config) -> Result<HttpIpChecker> {
     HttpIpChecker::new(&cfg.ip_check.url)
 }

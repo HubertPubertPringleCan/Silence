@@ -1,4 +1,5 @@
-//! "Get started": a step-by-step guide to the tools Silence needs (vault, email aliases, VPN,
+//! "Get started": first how anonymous the person wants to be (see `silence_core::level`) and the
+//! settings that go with it, then a step-by-step guide to the tools Silence needs (vault, email aliases, VPN,
 //! browsers + extension, optionally mail). Two ways to read it: "I'm new to this" explains each
 //! thing and recommends one choice; "I know my way around" shows every option in a few words.
 //! Every choice is saved to the config file for the person, so nobody has to edit it by hand.
@@ -6,14 +7,15 @@
 use crate::app::{After, App, KeyClick, NoticeLevel, Tab};
 use crate::theme::{self, card, heading, muted, pill, section, ACCENT, BAD, BORDER, CARD_HI, GOOD, MUTED, WARN};
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, ScrollArea, Sense, Stroke, Ui};
-use silence_core::config::{set_default_value, set_section_value, set_section_values, toml_str};
+use silence_core::config::{set_default_value, set_section_value, set_section_values, set_values, toml_str};
+use silence_core::level::{self, Change, Level, Todo, LEVELS};
 use silence_core::tools::Category;
 use silence_core::vault::VaultState;
 use silence_core::vpn::VpnStatus;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Step {
-    Welcome,
+    Level,
     Vault,
     Aliases,
     Vpn,
@@ -22,12 +24,12 @@ pub enum Step {
     Done,
 }
 
-pub const STEPS: [Step; 7] = [Step::Welcome, Step::Vault, Step::Aliases, Step::Vpn, Step::Browsers, Step::Mail, Step::Done];
+pub const STEPS: [Step; 7] = [Step::Level, Step::Vault, Step::Aliases, Step::Vpn, Step::Browsers, Step::Mail, Step::Done];
 
 impl Step {
     fn title(self) -> &'static str {
         match self {
-            Step::Welcome => "Welcome",
+            Step::Level => "Anonymity level",
             Step::Vault => "Password vault",
             Step::Aliases => "Email aliases",
             Step::Vpn => "VPN",
@@ -49,6 +51,8 @@ enum Status {
 /// What the guide is in the middle of (kept while the person moves between steps).
 pub struct GuideState {
     pub step: usize,
+    /// The level being looked at on the first page (`None`: the saved one, or the middle one).
+    pub level: Option<Level>,
     pub vault_choice: String,
     pub kdbx_path: String,
     pub alias_choice: String,
@@ -69,6 +73,7 @@ impl Default for GuideState {
     fn default() -> Self {
         Self {
             step: 0,
+            level: None,
             vault_choice: "local".into(),
             kdbx_path: "~/Passwords/silence.kdbx".into(),
             alias_choice: "addy".into(),
@@ -89,7 +94,11 @@ impl Default for GuideState {
 
 enum Act {
     Go(usize),
-    Level(bool),
+    Explain(bool),
+    LookAt(Level),
+    UseLevel,
+    KeepSettings,
+    OpenBrokers,
     VaultDialog,
     SaveVault,
     InstallTool(String, usize),
@@ -148,7 +157,9 @@ impl App {
     fn status_of(&self, step: Step) -> Status {
         let section_ready = |c: Category| self.tools.as_ref().and_then(|t| t.iter().find(|s| s.category == c)).map(|s| s.ready);
         match step {
-            Step::Welcome | Step::Done => Status::Optional,
+            Step::Level if self.b.cfg.gui.anonymity.is_empty() => Status::Todo,
+            Step::Level => Status::Done,
+            Step::Done => Status::Optional,
             Step::Vault => match self.vault_states.get(&self.b.cfg.defaults.vault) {
                 Some(VaultState::Unlocked) | Some(VaultState::Locked) => Status::Done,
                 Some(_) => Status::Todo,
@@ -161,6 +172,7 @@ impl App {
             },
             Step::Vpn => match section_ready(Category::Vpn) {
                 Some(true) => Status::Done,
+                Some(false) if self.chosen_level().is_some_and(|l| !l.wants_vpn()) => Status::Optional,
                 Some(false) => Status::Todo,
                 None => Status::Checking,
             },
@@ -253,11 +265,28 @@ impl App {
                         .response
                         .interact(Sense::click());
                     if resp.clicked() {
-                        acts.push(Act::Level(exp));
+                        acts.push(Act::Explain(exp));
                     }
                     ui.add_space(4.0);
                 }
             });
+
+        if STEPS[current] == Step::Level {
+            // Always in view: the page is longer than most windows.
+            let frame = egui::Frame::new().fill(theme::PANEL).inner_margin(Margin::symmetric(8, 10)).stroke(Stroke::new(1.0_f32, BORDER));
+            egui::TopBottomPanel::bottom("guide_level").frame(frame).show(ctx, |ui| {
+                ui.set_max_width(900.0);
+                ui.horizontal(|ui| {
+                    let level = self.looked_at_level();
+                    if ui.add_sized([210.0, 32.0], theme::primary_button(&format!("Use the {} settings", level.name()))).clicked() {
+                        acts.push(Act::UseLevel);
+                    }
+                    if ui.button("Keep my current settings").clicked() {
+                        acts.push(Act::KeepSettings);
+                    }
+                });
+            });
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -272,10 +301,10 @@ impl App {
                         _ => {}
                     }
                 });
-                heading(ui, step.title());
+                heading(ui, if step == Step::Level { "How anonymous do you want to be?" } else { step.title() });
                 ui.add_space(4.0);
                 match step {
-                    Step::Welcome => self.g_welcome(ui, &mut acts),
+                    Step::Level => self.g_level(ui, &mut acts),
                     Step::Vault => self.g_vault(ui, &mut acts),
                     Step::Aliases => self.g_aliases(ui, &mut acts),
                     Step::Vpn => self.g_vpn(ui, &mut acts),
@@ -288,6 +317,9 @@ impl App {
                     ui.label(RichText::new(t).color(if *ok { GOOD } else { BAD }));
                 }
                 ui.add_space(14.0);
+                if step == Step::Level {
+                    return;
+                }
                 ui.separator();
                 ui.horizontal(|ui| {
                     if current > 0 && ui.button("Back").clicked() {
@@ -296,11 +328,10 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if current + 1 < STEPS.len() {
                             let done = self.status_of(step) == Status::Done;
-                            let label = if step == Step::Welcome { "Start" } else if done { "Next" } else { "Next" };
-                            if ui.add_sized([120.0, 32.0], theme::primary_button(label)).clicked() {
+                            if ui.add_sized([120.0, 32.0], theme::primary_button("Next")).clicked() {
                                 acts.push(Act::Go(current + 1));
                             }
-                            if step != Step::Welcome && !done && ui.button("Skip for now").clicked() {
+                            if !done && ui.button("Skip for now").clicked() {
                                 acts.push(Act::Go(current + 1));
                             }
                         } else if ui.add_sized([200.0, 32.0], theme::primary_button("Make my first identity")).clicked() {
@@ -325,10 +356,17 @@ impl App {
                     self.guide.nm_list = Some(silence_core::vpn::nm_vpn_connections());
                 }
             }
-            Act::Level(exp) => {
+            Act::Explain(exp) => {
                 self.experienced = exp;
                 self.guide_save(|p| set_section_value(p, "gui", "experience", &toml_str(if exp { "experienced" } else { "beginner" })), None);
             }
+            Act::LookAt(l) => self.guide.level = Some(l),
+            Act::UseLevel => self.use_level(),
+            Act::KeepSettings => {
+                self.guide_save(|p| set_section_value(p, "gui", "anonymity", &toml_str(level::CUSTOM)), None);
+                self.after_level();
+            }
+            Act::OpenBrokers => self.fdb.open = true,
             Act::VaultDialog => {
                 let v = self.b.cfg.defaults.vault.clone();
                 self.open_unlock(v, After::Nothing);
@@ -525,50 +563,157 @@ impl App {
 
     // ------------------------------------------------------------ steps
 
-    fn g_welcome(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        if self.experienced {
-            ui.label("Silence ties together a few open-source tools so every site gets its own identity:");
-            for line in [
-                "Vault: built-in encrypted file (Argon2id + XChaCha20-Poly1305), or Bitwarden/Vaultwarden via bw, or KeePassXC via keepassxc-cli.",
-                "Aliases: addy.io or SimpleLogin (API token, self-hostable), or your own catch-all domain.",
-                "VPN: any CLI (connect/status/disconnect + a match string), wg-quick, or a NetworkManager profile; IP-change kill switch.",
-                "Browsers: per-identity profiles (Firefox and Chromium families), MV3 extension over native messaging.",
-                "Mail: read-only IMAP (headers only) to attribute mail per alias.",
-            ] {
-                ui.label(format!("• {line}"));
+    fn chosen_level(&self) -> Option<Level> {
+        Level::from_key(&self.b.cfg.gui.anonymity)
+    }
+
+    fn looked_at_level(&self) -> Level {
+        self.guide.level.or(self.chosen_level()).unwrap_or(Level::Separate)
+    }
+
+    /// Puts the settings of the level being looked at in place.
+    pub fn use_level(&mut self) {
+        let level = self.looked_at_level();
+        let mut values: Vec<(String, &str, String)> =
+            self.level_changes(level).into_iter().filter(Change::needed).map(|c| (c.section, c.key, c.value)).collect();
+        values.push(("gui".into(), "anonymity", toml_str(level.key())));
+        self.guide_save(move |p| set_values(p, &values), Some(&format!("{} settings are in place.", level.name())));
+        self.after_level();
+    }
+
+    fn level_changes(&self, level: Level) -> Vec<Change> {
+        let installed: Vec<(String, String)> = self.b.profiles.browsers.iter().map(|b| (b.key.clone(), b.name.clone())).collect();
+        level.changes(&self.b.cfg, &installed, self.b.profiles.default_key())
+    }
+
+    /// On to the first thing that isn't set up yet.
+    fn after_level(&mut self) {
+        let next = STEPS.iter().skip(1).position(|s| matches!(self.status_of(*s), Status::Todo | Status::Checking));
+        self.guide.step = next.map_or(STEPS.len() - 1, |n| n + 1);
+        self.tool_result = None;
+    }
+
+    fn g_level(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
+        ui.label(muted("Silence gives every site its own email address and password. Hiding more takes more effort, so pick what fits you. You can change it any time."));
+        ui.add_space(8.0);
+        let level = self.looked_at_level();
+        let saved = self.chosen_level();
+        ui.columns(LEVELS.len(), |cols| {
+            for (ui, l) in cols.iter_mut().zip(LEVELS) {
+                let on = l == level;
+                let resp = egui::Frame::new()
+                    .fill(if on { ACCENT.gamma_multiply(0.18) } else { theme::CARD })
+                    .stroke(Stroke::new(if on { 2.0_f32 } else { 1.0 }, if on { ACCENT } else { BORDER }))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.set_min_height(150.0);
+                        ui.label(RichText::new(l.name()).size(17.0).strong());
+                        ui.horizontal(|ui| {
+                            pill(ui, l.effort(), [GOOD, WARN, BAD][LEVELS.iter().position(|x| *x == l).unwrap_or(0)]);
+                            if saved == Some(l) {
+                                pill(ui, "in use", ACCENT);
+                            }
+                        });
+                        // Columns stretch text to both edges; this doesn't.
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            ui.label(l.goal());
+                            ui.label(muted(l.cost()).size(12.0));
+                        });
+                    })
+                    .response
+                    .interact(Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.clicked() {
+                    acts.push(Act::LookAt(l));
+                }
             }
-            if let Some(p) = &self.paths {
-                ui.label(muted(format!("Everything the guide sets lands in {} — also scriptable with the `silence` command.", p.config_file.display())));
-            }
-        } else {
-            beginner_box(
-                ui,
-                "Every website you sign up to normally gets the same email address — and often the same password. That lets companies \
-                 and data brokers link all your accounts together into a profile of you, and one leaked password unlocks everything.\n\n\
-                 Silence stops that. For every site it makes a separate email address that forwards to your real inbox, a separate \
-                 strong password, and it can hide your internet address behind a VPN.",
-            );
-            ui.add_space(6.0);
-            ui.label("To do that it uses a few free, open-source helpers. This guide sets them up one by one:");
-        }
-        ui.add_space(6.0);
+        });
+        ui.add_space(8.0);
         card(ui, |ui| {
-            for (n, step) in [Step::Vault, Step::Aliases, Step::Vpn, Step::Browsers, Step::Mail].iter().enumerate() {
+            ui.columns(2, |cols| {
+                for (ui, (title, lines, color)) in cols.iter_mut().zip([("Hidden", level.hides(), GOOD), ("Still visible", level.shows(), WARN)]) {
+                    section(ui, title);
+                    for line in lines {
+                        ui.horizontal_top(|ui| {
+                            theme::dot(ui, color);
+                            ui.add(egui::Label::new(*line).wrap());
+                        });
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+        let changes = self.level_changes(level);
+        card(ui, |ui| {
+            section(ui, "Recommended settings");
+            let n = changes.iter().filter(|c| c.needed()).count();
+            ui.label(muted(match n {
+                0 => "You already have all of these.".to_string(),
+                1 => "1 setting changes when you press the button.".to_string(),
+                n => format!("{n} settings change when you press the button."),
+            }));
+            for c in &changes {
                 ui.horizontal(|ui| {
-                    let (t, c) = match self.status_of(*step) {
-                        Status::Done => ("done", GOOD),
-                        Status::Todo => ("to do", WARN),
-                        Status::Optional => ("optional", MUTED),
-                        Status::Checking => ("checking…", MUTED),
-                    };
-                    ui.label(RichText::new(format!("{}. {}", n + 1, step.title())).strong());
-                    pill(ui, t, c);
-                    if ui.small_button("Go").clicked() {
-                        acts.push(Act::Go(n + 1));
+                    ui.label(RichText::new(&c.label).strong());
+                    pill(ui, &c.then, if c.needed() { ACCENT } else { GOOD });
+                    if c.needed() {
+                        ui.label(muted(format!("now: {}", c.now)));
+                    }
+                });
+                ui.add(egui::Label::new(muted(c.why).size(12.0)).wrap());
+                ui.add_space(3.0);
+            }
+        });
+        ui.add_space(8.0);
+        card(ui, |ui| {
+            section(ui, "What you do yourself");
+            let (steps, habits): (Vec<_>, Vec<_>) = level.todos().into_iter().partition(|t| t.0 != Todo::Habit);
+            for (todo, text) in steps {
+                let step = match todo {
+                    Todo::Vault => Some(Step::Vault),
+                    Todo::Aliases => Some(Step::Aliases),
+                    Todo::Vpn => Some(Step::Vpn),
+                    Todo::Browsers => Some(Step::Browsers),
+                    Todo::Brokers | Todo::Habit => None,
+                };
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(step) = step {
+                        let (t, c) = match self.status_of(step) {
+                            Status::Done => ("done", GOOD),
+                            Status::Todo | Status::Optional => ("to do", WARN),
+                            Status::Checking => ("checking…", MUTED),
+                        };
+                        pill(ui, t, c);
+                    } else {
+                        pill(ui, "to do", WARN);
+                    }
+                    ui.label(text);
+                    if ui.small_button(if step.is_some() { "Show me" } else { "Open" }).clicked() {
+                        acts.push(match step.and_then(|s| STEPS.iter().position(|x| *x == s)) {
+                            Some(n) => Act::Go(n),
+                            None => Act::OpenBrokers,
+                        });
                     }
                 });
             }
+            if !habits.is_empty() {
+                ui.add_space(6.0);
+                section(ui, "Habits that matter");
+                for (_, text) in habits {
+                    ui.horizontal_top(|ui| {
+                        theme::dot(ui, MUTED);
+                        ui.add(egui::Label::new(text).wrap());
+                    });
+                }
+            }
         });
+        if self.experienced {
+            if let Some(p) = &self.paths {
+                ui.label(muted(format!("Saved in {}", p.config_file.display())).size(12.0));
+            }
+        }
     }
 
     fn g_vault(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
@@ -993,7 +1138,7 @@ impl App {
     }
 
     fn g_done(&mut self, ui: &mut Ui, acts: &mut Vec<Act>) {
-        let todo: Vec<Step> = [Step::Vault, Step::Aliases, Step::Vpn, Step::Browsers].into_iter().filter(|s| self.status_of(*s) != Status::Done).collect();
+        let todo: Vec<Step> = [Step::Vault, Step::Aliases, Step::Vpn, Step::Browsers].into_iter().filter(|s| matches!(self.status_of(*s), Status::Todo | Status::Checking)).collect();
         if todo.is_empty() {
             beginner_box(ui, "Everything is set up. Next time you sign up somewhere, your browser will ask whether to use Silence — or make an identity here.");
         } else {

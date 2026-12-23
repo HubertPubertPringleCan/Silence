@@ -237,7 +237,7 @@ pub fn open_app(app_key: &str, alias: Option<&str>) -> Result<String> {
 
 // ---------------------------------------------------------------- a small read-only IMAP client
 
-enum Stream {
+pub(crate) enum Stream {
     Plain(TcpStream),
     Tls(Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>),
 }
@@ -307,7 +307,7 @@ impl rustls::client::danger::ServerCertVerifier for LoopbackOnly {
     }
 }
 
-fn tls_wrap(tcp: TcpStream, host: &str) -> Result<Stream> {
+pub(crate) fn tls_wrap(tcp: TcpStream, host: &str) -> Result<Stream> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
@@ -879,7 +879,9 @@ mod tests {
             browser_family: None,
             browser_profile: None,
             use_vpn: false,
-            needs_phone: false, phone_label: None,
+            needs_phone: false,
+            phone_label: None,
+            route: Default::default(),
             created_at: 0,
             last_opened: None,
             stats: None,

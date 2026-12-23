@@ -17,13 +17,17 @@ pub mod extension;
 pub mod index;
 pub mod ipcheck;
 pub mod localvault;
+pub mod level;
 pub mod mail;
 pub mod native;
 pub mod password;
 pub mod proc;
+pub mod proxy;
 pub mod secrets;
 pub mod services;
+pub mod signup;
 pub mod tools;
+pub mod tz;
 pub mod vault;
 pub mod vpn;
 

@@ -86,6 +86,9 @@ pub struct Defaults {
     pub use_vpn_for_new: bool,
     /// Every sign-up and every autofill goes through the VPN (and its IP check).
     pub always_vpn: bool,
+    /// Each identity's browser leaves from its own VPN server, so several can be open at once
+    /// (Mullvad). Off: the whole computer moves to the server of the site being opened.
+    pub per_browser_server: bool,
     /// The browser extension offers Silence on sign-up pages.
     pub prompt_on_signup: bool,
     /// The browser extension fills saved logins by itself.
@@ -103,6 +106,7 @@ impl Default for Defaults {
             browser: String::new(),
             use_vpn_for_new: true,
             always_vpn: true,
+            per_browser_server: true,
             prompt_on_signup: true,
             autofill: true,
             password_length: 24,
@@ -216,6 +220,10 @@ pub enum VpnConfig {
         connect: String,
         disconnect: String,
         status: String,
+        /// Chooses the server ahead of connecting, for VPNs whose connect command doesn't take
+        /// one; `{location}` may be several words. Known already for Mullvad.
+        #[serde(default)]
+        set_location: Option<String>,
         /// Text in the status output that means connected (matched at a word start, case-sensitive).
         #[serde(default)]
         connected_match: Option<String>,
@@ -316,6 +324,9 @@ pub struct GuiConfig {
     pub stale_days: u32,
     /// The "Get started" guide was finished or dismissed (it opens by itself until then).
     pub guide_done: bool,
+    /// How anonymous the person wants to be (see `level`): "everyday", "separate", "maximum",
+    /// "custom" for settings of their own, or empty when they haven't been asked yet.
+    pub anonymity: String,
     /// How the guide explains things: "beginner" or "experienced".
     pub experience: String,
     /// Look for new versions (on github.com) and download them by themselves.
@@ -324,7 +335,7 @@ pub struct GuiConfig {
 
 impl Default for GuiConfig {
     fn default() -> Self {
-        Self { refresh_minutes: 0, stale_days: 90, guide_done: false, experience: "beginner".into(), auto_update: true }
+        Self { refresh_minutes: 0, stale_days: 90, guide_done: false, anonymity: String::new(), experience: "beginner".into(), auto_update: true }
     }
 }
 
@@ -426,14 +437,17 @@ impl Config {
             return Err(Error::Config(format!("defaults.vpn = {v:?} but there is no [vpn.{v}] entry")));
         }
         for (name, vpn) in &self.vpn {
-            if let VpnConfig::Command { connected_match, connected_regex, connect, disconnect, status, .. } = vpn {
+            if let VpnConfig::Command { connected_match, connected_regex, connect, disconnect, status, set_location, .. } = vpn {
                 if connected_match.is_none() && connected_regex.is_none() {
                     return Err(Error::Config(format!("[vpn.{name}] needs connected_match or connected_regex")));
                 }
                 if let Some(re) = connected_regex {
                     regex::Regex::new(re).map_err(|e| Error::Config(format!("[vpn.{name}] connected_regex: {e}")))?;
                 }
-                for (field, cmd) in [("connect", connect), ("disconnect", disconnect), ("status", status)] {
+                for (field, cmd) in [("connect", connect), ("disconnect", disconnect), ("status", status)]
+                    .into_iter()
+                    .chain(set_location.as_ref().map(|s| ("set_location", s)))
+                {
                     let words =
                         shell_words::split(cmd).map_err(|e| Error::Config(format!("[vpn.{name}] {field}: {e}")))?;
                     if words.is_empty() {
@@ -453,6 +467,11 @@ impl Config {
     /// Whether the VPN must be on for this identity (`use_vpn`) given the settings.
     pub fn vpn_required(&self, identity_uses_vpn: bool) -> bool {
         self.default_vpn().is_some() && (self.defaults.always_vpn || identity_uses_vpn)
+    }
+
+    /// The same for an identity, which may have its own VPN.
+    pub fn vpn_required_for(&self, i: &crate::index::Identity) -> bool {
+        (i.route.vpn.is_some() || self.default_vpn().is_some()) && (self.defaults.always_vpn || i.use_vpn)
     }
 
     /// The VPN entry to use by default, if any.
@@ -485,6 +504,21 @@ pub fn set_section_values(path: &Path, section: &str, pairs: &[(&str, String)]) 
     let mut text = std::fs::read_to_string(path).unwrap_or_default();
     for (k, v) in pairs {
         text = set_in_text(&text, section, k, v);
+    }
+    Config::parse(&text)?;
+    if let Some(dir) = path.parent() {
+        crate::fsutil::ensure_private_dir(dir)?;
+    }
+    std::fs::write(path, text)?;
+    Ok(())
+}
+
+/// Sets values in several sections at once (section, key, TOML value): all of them or, when the
+/// result wouldn't be a valid config, none.
+pub fn set_values(path: &Path, values: &[(String, &str, String)]) -> Result<()> {
+    let mut text = std::fs::read_to_string(path).unwrap_or_default();
+    for (section, key, value) in values {
+        text = set_in_text(&text, section, key, value);
     }
     Config::parse(&text)?;
     if let Some(dir) = path.parent() {

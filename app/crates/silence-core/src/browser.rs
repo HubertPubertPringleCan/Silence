@@ -344,6 +344,8 @@ pub struct LaunchPlan {
     pub program: String,
     pub args: Vec<String>,
     pub profile_dir: Option<PathBuf>,
+    /// The time zone the browser reports (its VPN server's); `None` = the computer's own.
+    pub timezone: Option<String>,
 }
 
 pub trait BrowserLauncher: Send + Sync {
@@ -351,6 +353,10 @@ pub trait BrowserLauncher: Send + Sync {
     /// profile folder. Returns warnings to show (e.g. Safari isn't isolated).
     fn assign(&self, identity: &mut Identity, browser: Option<&str>) -> Result<Vec<String>>;
     fn open(&self, identity: &Identity, url: &str) -> Result<()>;
+    /// Whether this identity's browser can be sent through a proxy of its own.
+    fn can_proxy(&self, _identity: &Identity) -> bool {
+        false
+    }
 }
 
 pub struct ProfileLauncher {
@@ -441,6 +447,14 @@ impl ProfileLauncher {
             Family::Firefox => vec!["--profile".into(), pdir.clone(), "--no-remote".into(), url.into()],
             Family::Chromium => {
                 let mut a = vec![format!("--user-data-dir={pdir}"), "--no-first-run".into(), "--no-default-browser-check".into()];
+                if let Some(proxy) = &identity.route.proxy {
+                    a.push(format!("--proxy-server=socks5://{proxy}"));
+                    // Names are looked up by the proxy. Anything that would still look one up
+                    // here fails instead, and calls can't go around the proxy.
+                    let host = proxy.rsplit_once(':').map_or(proxy.as_str(), |(h, _)| h);
+                    a.push(format!("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {host}"));
+                    a.push("--webrtc-ip-handling-policy=disable_non_proxied_udp".into());
+                }
                 if let Some(ext) = &self.extension_dir {
                     // Chromium, Brave, Vivaldi, Edge... load it; branded Google Chrome ignores the flag.
                     a.push(format!("--load-extension={}", ext.display()));
@@ -458,6 +472,9 @@ impl ProfileLauncher {
                 .map(|a| a.replace("{profile_dir}", &pdir).replace("{url}", url))
                 .collect(),
         };
+        // Tor Browser and Mullvad Browser give every user the same time zone themselves.
+        let own_timezone = b.family == Family::Tor || b.key == "mullvad-browser";
+        let timezone = identity.route.timezone.clone().filter(|_| !own_timezone);
         let program = match &b.launch {
             Launch::Native(p) => p.to_string_lossy().into_owned(),
             Launch::SafariApp => {
@@ -466,6 +483,9 @@ impl ProfileLauncher {
             }
             Launch::Flatpak(id) => {
                 let mut fl = vec!["run".to_string()];
+                if let Some(tz) = &timezone {
+                    fl.push(format!("--env=TZ={tz}"));
+                }
                 if let Some(p) = &profile {
                     let own = home().map(|h| p.starts_with(h.join(".var/app").join(id))).unwrap_or(false);
                     if !own {
@@ -480,7 +500,7 @@ impl ProfileLauncher {
                 "flatpak".into()
             }
         };
-        Ok(LaunchPlan { program, args, profile_dir: profile })
+        Ok(LaunchPlan { program, args, profile_dir: profile, timezone })
     }
 
     /// Creates the profile folder (0700) and seeds privacy settings the first time.
@@ -492,8 +512,24 @@ impl ProfileLauncher {
         match b.family {
             Family::Firefox => {
                 let user_js = dir.join("user.js");
-                if b.settings.hardened_user_js.unwrap_or(true) && !host::exists(&user_js) {
-                    host::write(&user_js, &firefox_user_js(b.settings.resist_fingerprinting.unwrap_or(false)), 0o600)?;
+                if b.key == "mullvad-browser" {
+                    // Its own settings make all its users look alike; ours would undo that.
+                    // Profiles made before this get the one that mattered back.
+                    let resist = "user_pref(\"privacy.resistFingerprinting\", ";
+                    let wrong = format!("{resist}false);");
+                    match host::read_to_string(&user_js) {
+                        Some(t) if t.starts_with(USER_JS_HEADER) && t.contains(&wrong) && b.settings.resist_fingerprinting.is_none() => {
+                            host::write(&user_js, &t.replace(&wrong, &format!("{resist}true);")), 0o600)?;
+                        }
+                        _ => {}
+                    }
+                } else if b.settings.hardened_user_js.unwrap_or(true) {
+                    if !host::exists(&user_js) {
+                        host::write(&user_js, &firefox_user_js(b.settings.resist_fingerprinting.unwrap_or(false)), 0o600)?;
+                    } else if !host::read_to_string(&user_js).unwrap_or_default().contains("permissions.default.geo") {
+                        // Profiles made before Silence blocked location requests.
+                        host::append(&user_js, NO_LOCATION)?;
+                    }
                 }
                 if let Some(xpi) = &self.extension_xpi {
                     // Installed with the profile. Release Firefox only runs signed add-ons; LibreWolf,
@@ -579,17 +615,87 @@ impl BrowserLauncher for ProfileLauncher {
         Ok(warnings)
     }
 
+    fn can_proxy(&self, identity: &Identity) -> bool {
+        // Mullvad Browser has its own proxy settings and should stay like everyone else's.
+        let key = identity.browser.as_deref().unwrap_or_default();
+        key != "mullvad-browser" && self.get(key).is_some_and(|b| matches!(b.family, Family::Firefox | Family::Chromium))
+    }
+
     fn open(&self, identity: &Identity, url: &str) -> Result<()> {
         let plan = self.plan(identity, url)?;
         let key = identity.browser.as_deref().unwrap_or_default();
         let b = self.get(key).ok_or_else(|| self.missing(identity, key))?;
         if let Some(dir) = &plan.profile_dir {
             self.prepare_profile(b, dir)?;
+            if b.family == Family::Firefox {
+                set_firefox_proxy(&dir.join("user.js"), identity.route.proxy.as_deref())?;
+            }
         }
-        spawn_detached(Command::new(&plan.program).args(&plan.args))
+        let mut cmd = Command::new(&plan.program);
+        cmd.args(&plan.args);
+        if let Some(tz) = &plan.timezone {
+            cmd.env("TZ", tz);
+        }
+        spawn_detached(&mut cmd)
             .map_err(|e| Error::Browser(format!("could not start {}: {e}", b.name)))
     }
 }
+
+const PROXY_START: &str = "// silence-proxy: this browser's own VPN server; rewritten each time the site is opened";
+const PROXY_END: &str = "// silence-proxy end";
+
+/// The text of a `user.js` with Silence's proxy part set, or put back to normal. Only the lines
+/// between its two markers ever change; a file that never had one stays as it is without a proxy.
+fn with_proxy(text: &str, proxy: Option<&str>) -> String {
+    let (mut before, mut after, mut had) = (text.to_string(), String::new(), false);
+    if let Some(a) = text.find(PROXY_START) {
+        had = true;
+        before = text[..a].to_string();
+        after = text[a..].find(PROXY_END).map(|b| text[a + b + PROXY_END.len()..].trim_start_matches('\n').to_string()).unwrap_or_default();
+    }
+    let prefs = match proxy.and_then(|p| p.rsplit_once(':')) {
+        Some((host, port)) => format!(
+            r#"user_pref("network.proxy.type", 1);
+user_pref("network.proxy.socks", "{host}");
+user_pref("network.proxy.socks_port", {port});
+user_pref("network.proxy.socks_version", 5);
+user_pref("network.proxy.socks_remote_dns", true);
+user_pref("network.proxy.socks5_remote_dns", true);
+user_pref("network.proxy.no_proxies_on", "");
+user_pref("network.proxy.failover_direct", false);
+user_pref("network.proxy.allow_bypass", false);
+user_pref("network.dns.disablePrefetch", true);
+user_pref("media.peerconnection.ice.proxy_only", true);
+"#
+        ),
+        // The settings are remembered by the browser, so they have to be set back.
+        None if had => "user_pref(\"network.proxy.type\", 5);\nuser_pref(\"media.peerconnection.ice.proxy_only\", false);\n".into(),
+        None => return text.to_string(),
+    };
+    if !before.is_empty() && !before.ends_with('\n') {
+        before.push('\n');
+    }
+    format!("{before}{PROXY_START}\n{prefs}{PROXY_END}\n{after}")
+}
+
+fn set_firefox_proxy(user_js: &Path, proxy: Option<&str>) -> Result<()> {
+    use crate::host;
+    let old = host::read_to_string(user_js);
+    if old.is_none() && host::exists(user_js) {
+        return Err(Error::Browser(format!("{} can't be read, so the browser's VPN server can't be set", user_js.display())));
+    }
+    let old = old.unwrap_or_default();
+    let new = with_proxy(&old, proxy);
+    if new != old {
+        host::write(user_js, &new, 0o600)?;
+    }
+    Ok(())
+}
+
+const USER_JS_HEADER: &str = "// Written by Silence for this identity's profile.";
+
+/// Sites can't ask for the computer's location (it would give away more than the VPN hides).
+const NO_LOCATION: &str = "// silence: sites can't ask where you are\nuser_pref(\"permissions.default.geo\", 2);\n";
 
 /// Privacy defaults for new Firefox-family profiles. The person can edit the file afterwards;
 /// Silence never overwrites it.
@@ -601,6 +707,7 @@ user_pref("privacy.trackingprotection.enabled", true);
 user_pref("privacy.trackingprotection.socialtracking.enabled", true);
 user_pref("network.cookie.cookieBehavior", 5);
 user_pref("privacy.resistFingerprinting", {resist_fingerprinting});
+user_pref("permissions.default.geo", 2);
 user_pref("media.peerconnection.ice.default_address_only", true);
 user_pref("media.peerconnection.ice.no_host", true);
 user_pref("signon.rememberSignons", false);
@@ -617,7 +724,7 @@ user_pref("browser.startup.homepage_override.mstone", "ignore");
 
 /// Seed for new Chromium-family profiles: third-party cookies blocked, password saving off
 /// (the vault's extension fills logins), no default-browser nag.
-pub const CHROMIUM_PREFERENCES: &str = r#"{"profile":{"block_third_party_cookies":true,"cookie_controls_mode":1,"password_manager_enabled":false},"credentials_enable_service":false,"browser":{"check_default_browser":false},"webrtc":{"ip_handling_policy":"disable_non_proxied_udp"}}"#;
+pub const CHROMIUM_PREFERENCES: &str = r#"{"profile":{"block_third_party_cookies":true,"cookie_controls_mode":1,"password_manager_enabled":false,"default_content_setting_values":{"geolocation":2}},"credentials_enable_service":false,"browser":{"check_default_browser":false},"webrtc":{"ip_handling_policy":"disable_non_proxied_udp"}}"#;
 
 #[cfg(test)]
 mod tests {
@@ -637,7 +744,9 @@ mod tests {
             browser_family: None,
             browser_profile: None,
             use_vpn: false,
-            needs_phone: false, phone_label: None,
+            needs_phone: false,
+            phone_label: None,
+            route: Default::default(),
             created_at: 0,
             last_opened: None,
             stats: None,
@@ -703,6 +812,240 @@ mod tests {
         let mut c = ident("c.com");
         l.assign(&mut c, Some("custom")).unwrap();
         assert_eq!(l.plan(&c, "https://c.com").unwrap().args, ["-P", "/data/profiles/c.com-other", "https://c.com"]);
+    }
+
+    #[test]
+    fn time_zone_follows_the_server() {
+        let l = launcher();
+        let mut a = ident("example.com");
+        l.assign(&mut a, Some("librewolf")).unwrap();
+        assert!(!l.plan(&a, "https://example.com").unwrap().args.iter().any(|x| x.contains("TZ")));
+        a.route.timezone = Some("America/Los_Angeles".into());
+        let p = l.plan(&a, "https://example.com").unwrap();
+        assert_eq!(p.args[1], "--env=TZ=America/Los_Angeles");
+        let mut t = ident("t.com");
+        l.assign(&mut t, Some("tor-browser")).unwrap();
+        t.route.timezone = Some("America/Los_Angeles".into());
+        assert_eq!(l.plan(&t, "https://t.com").unwrap().timezone, None);
+    }
+
+    #[test]
+    fn proxy_per_browser() {
+        let l = launcher();
+        let mut b = ident("shop.com");
+        l.assign(&mut b, Some("brave")).unwrap();
+        assert!(!l.plan(&b, "https://shop.com").unwrap().args.iter().any(|a| a.contains("proxy")));
+        b.route.proxy = Some("10.124.2.108:1080".into());
+        let args = l.plan(&b, "https://shop.com").unwrap().args;
+        assert!(args.contains(&"--proxy-server=socks5://10.124.2.108:1080".to_string()));
+        assert!(args.contains(&"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 10.124.2.108".to_string()));
+        assert_eq!(args.last().unwrap(), "https://shop.com");
+        assert!(l.can_proxy(&b));
+        let mut t = ident("t.com");
+        l.assign(&mut t, Some("tor-browser")).unwrap();
+        assert!(!l.can_proxy(&t));
+
+        let mine = "// mine\nuser_pref(\"a\", 1);\n";
+        assert_eq!(with_proxy(mine, None), mine);
+        let on = with_proxy(mine, Some("10.124.2.108:1080"));
+        assert!(on.starts_with(mine) && on.contains("\"network.proxy.socks\", \"10.124.2.108\"") && on.contains("failover_direct\", false"));
+        let moved = with_proxy(&format!("{on}// after\n"), Some("10.124.1.190:1080"));
+        assert!(!moved.contains("10.124.2.108") && moved.ends_with("// after\n"));
+        assert_eq!(moved.matches(PROXY_START).count(), 1);
+        let off = with_proxy(&moved, None);
+        assert!(off.contains("\"network.proxy.type\", 5") && !off.contains("10.124") && off.starts_with(mine));
+    }
+
+    struct Seen {
+        page: Option<String>,
+        by_name: bool,
+        around: Vec<String>,
+    }
+
+    /// Runs one real browser (hidden, in a throwaway profile) with a stand-in proxy ("proxied"),
+    /// a proxy that isn't there ("gone") or none ("control"), and listens beside the proxy.
+    fn watch(l: &ProfileLauncher, key: &str, phase: &str) -> Seen {
+        use std::io::{Read, Write};
+        use std::net::{TcpListener, UdpSocket};
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+
+        // This computer's own address: browsers don't use a proxy for "localhost", but do for this.
+        let probe = UdpSocket::bind("0.0.0.0:0").unwrap();
+        probe.connect("192.0.2.1:9").unwrap();
+        let lan = probe.local_addr().unwrap().ip();
+        let around: Arc<Mutex<Vec<String>>> = Default::default();
+        let direct = TcpListener::bind((lan, 0)).unwrap();
+        let direct_port = direct.local_addr().unwrap().port();
+        let log = around.clone();
+        std::thread::spawn(move || {
+            for s in direct.incoming().flatten() {
+                log.lock().unwrap().push("web page".into());
+                drop(s);
+            }
+        });
+        let stun = UdpSocket::bind((lan, 0)).unwrap();
+        let stun_port = stun.local_addr().unwrap().port();
+        let log = around.clone();
+        std::thread::spawn(move || {
+            let mut b = [0u8; 1500];
+            while stun.recv_from(&mut b).is_ok() {
+                log.lock().unwrap().push("WebRTC".into());
+            }
+        });
+        let page = format!(
+            r#"<!doctype html><link rel=dns-prefetch href="//prefetch.leak-check.example"><script>
+(async()=>{{let c=[];try{{const p=new RTCPeerConnection({{iceServers:[{{urls:"stun:{lan}:{stun_port}"}}]}});p.createDataChannel("x");
+p.onicecandidate=e=>e.candidate&&c.push(e.candidate.candidate);await p.setLocalDescription(await p.createOffer());}}catch(e){{c.push("off")}}
+fetch("http://{lan}:{direct_port}/x",{{mode:"no-cors"}}).catch(()=>0);
+let g="none";try{{g=(await navigator.permissions.query({{name:"geolocation"}})).state}}catch(e){{}}
+await new Promise(r=>setTimeout(r,4000));
+fetch("/done?tz="+Intl.DateTimeFormat().resolvedOptions().timeZone+"&geo="+g+"&webrtc="+encodeURIComponent(c.join("|")));}})()</script>"#
+        );
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = proxy.local_addr().unwrap();
+        // (how the address was given, address, request line)
+        let through: Arc<Mutex<Vec<(u8, String, String)>>> = Default::default();
+        let log = through.clone();
+        std::thread::spawn(move || {
+            for mut s in proxy.incoming().flatten() {
+                let (log, page) = (log.clone(), page.clone());
+                std::thread::spawn(move || -> std::io::Result<()> {
+                    s.set_read_timeout(Some(Duration::from_secs(20)))?;
+                    let mut n = [0u8; 2];
+                    s.read_exact(&mut n)?;
+                    s.read_exact(&mut vec![0u8; n[1] as usize])?;
+                    s.write_all(&[5, 0])?;
+                    let mut h = [0u8; 4];
+                    s.read_exact(&mut h)?;
+                    let host = match h[3] {
+                        3 => {
+                            let mut l = [0u8; 1];
+                            s.read_exact(&mut l)?;
+                            let mut v = vec![0u8; l[0] as usize];
+                            s.read_exact(&mut v)?;
+                            String::from_utf8_lossy(&v).into_owned()
+                        }
+                        k => {
+                            let mut v = vec![0u8; if k == 1 { 4 } else { 16 }];
+                            s.read_exact(&mut v)?;
+                            format!("{v:?}")
+                        }
+                    };
+                    s.read_exact(&mut [0u8; 2])?;
+                    s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])?;
+                    let mut b = [0u8; 4096];
+                    let got = s.read(&mut b)?;
+                    let line = String::from_utf8_lossy(&b[..got]).lines().next().unwrap_or_default().to_string();
+                    let html = line.starts_with("GET / ");
+                    log.lock().unwrap().push((h[3], host, line));
+                    let body = if html { page.as_str() } else { "" };
+                    write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+                });
+            }
+        });
+
+        let site = format!("silence-leak-check-{}.example", Identity::new_id());
+        let mut i = ident(&site);
+        l.assign(&mut i, Some(key)).unwrap();
+        i.route.timezone = Some("Europe/Stockholm".into());
+        let (proxy, url) = match phase {
+            "proxied" => (Some(proxy_addr.to_string()), format!("http://{site}/")),
+            "gone" => (Some("127.0.0.1:9".into()), format!("http://{lan}:{direct_port}/")),
+            _ => (None, format!("http://{lan}:{direct_port}/")),
+        };
+        i.route.proxy = proxy;
+        let plan = l.plan(&i, &url).unwrap();
+        let b = l.get(key).unwrap();
+        let dir = plan.profile_dir.clone().unwrap();
+        l.prepare_profile(b, &dir).unwrap();
+        if b.family == Family::Firefox {
+            let js = dir.join("user.js");
+            set_firefox_proxy(&js, i.route.proxy.as_deref()).unwrap();
+            // The stand-in proxy only speaks plain http.
+            crate::host::append(&js, "user_pref(\"dom.security.https_only_mode\", false);\nuser_pref(\"dom.security.https_first\", false);\n").unwrap();
+        }
+        let mut c = Command::new("timeout");
+        c.args(["-k", "3", "40", plan.program.as_str()]).args(&plan.args[..plan.args.len() - 1]).arg("--headless").arg(&url);
+        crate::host::spawn_detached(&c).unwrap();
+        let t = Instant::now();
+        let limit = Duration::from_secs(if phase == "proxied" { 30 } else { 15 });
+        let done = loop {
+            let d = through.lock().unwrap().iter().find(|x| x.2.contains("/done?")).map(|d| d.2.clone());
+            if d.is_some() || t.elapsed() > limit || (phase == "control" && !around.lock().unwrap().is_empty()) {
+                break d;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        std::thread::sleep(Duration::from_secs(2));
+        // Stops and removes only what this run made: the random name is in both.
+        // Two steps: the folder's name in the second would make the first stop itself.
+        let host = |script: &str, arg: &std::ffi::OsStr| {
+            let spawn = crate::host::sandboxed();
+            let mut c = Command::new(if spawn { "flatpak-spawn" } else { "env" });
+            c.args(spawn.then_some("--host")).args(["sh", "-c", script, "sh"]).arg(arg);
+            let _ = crate::proc::run_local(&mut c, None, Duration::from_secs(10));
+        };
+        // The site's random name is only on the command lines of the browser started above.
+        let stop = "ids=$(pgrep -f -- \"$1\"); [ -z \"$ids\" ] || { kill $ids; sleep 1; ids=$(pgrep -f -- \"$1\"); [ -z \"$ids\" ] || kill -9 $ids; }";
+        host(stop, format!("[s]{}", &site[1..]).as_ref());
+        host("case \"$1\" in */silence-leak-check-*) rm -rf -- \"${1:?}\";; esac", dir.as_os_str());
+        let by_name = through.lock().unwrap().iter().any(|x| x.0 == 3 && x.1 == site);
+        let around = around.lock().unwrap().clone();
+        Seen { page: done, by_name, around }
+    }
+
+    /// Real LibreWolf, Firefox and Brave must stay in their proxy, also when it goes away. By hand:
+    /// `cargo test -p silence-core real_browsers -- --ignored --nocapture`
+    #[test]
+    #[ignore = "starts real browsers"]
+    fn real_browsers_stay_in_their_proxy() {
+        let l = ProfileLauncher::new(&Config::default(), std::env::temp_dir().join("silence-leak-check"));
+        let mut wrong = vec![];
+        for phase in ["control", "proxied", "gone"] {
+            std::thread::scope(|s| {
+                let keys = ["librewolf", "firefox", "brave"].into_iter().filter(|k| l.get(k).is_some());
+                let runs: Vec<_> = keys.map(|key| (key, s.spawn(|| watch(&l, key, phase)))).collect();
+                for (key, r) in runs {
+                    let r = r.join().unwrap();
+                    println!("{phase:<8} {key:<10} around it: {:?} | name looked up by the proxy: {} | {}", r.around, r.by_name, r.page.as_deref().unwrap_or("-"));
+                    let ok = match phase {
+                        // Without a proxy the listener must notice, or the other checks mean nothing.
+                        "control" => !r.around.is_empty(),
+                        "proxied" => r.page.is_some() && r.by_name && r.around.is_empty(),
+                        _ => r.around.is_empty(),
+                    };
+                    if !ok {
+                        wrong.push(format!("{key} {phase}"));
+                    }
+                }
+            });
+        }
+        assert!(wrong.is_empty(), "problems: {wrong:?}");
+    }
+
+    #[test]
+    fn profile_settings_per_browser() {
+        let l = launcher();
+        let dir = std::env::temp_dir().join(format!("silence-prof-{}", Identity::new_id()));
+        let read = |d: &Path| std::fs::read_to_string(d.join("user.js")).unwrap_or_default();
+        // An older profile gets the location block added once; the rest stays as the person left it.
+        let wolf = l.get("librewolf").unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("user.js"), "// mine\n").unwrap();
+        l.prepare_profile(wolf, &dir).unwrap();
+        l.prepare_profile(wolf, &dir).unwrap();
+        assert!(read(&dir).starts_with("// mine\n"));
+        assert_eq!(read(&dir).matches("permissions.default.geo").count(), 1);
+        // Mullvad Browser keeps its own settings, and an older profile is put right.
+        let mullvad = browser("mullvad-browser", Family::Firefox, Launch::Native("/usr/bin/mullvad-browser".into()));
+        let fresh = dir.join("fresh");
+        l.prepare_profile(&mullvad, &fresh).unwrap();
+        assert!(!fresh.join("user.js").exists());
+        std::fs::write(fresh.join("user.js"), firefox_user_js(false)).unwrap();
+        l.prepare_profile(&mullvad, &fresh).unwrap();
+        assert!(read(&fresh).contains("resistFingerprinting\", true"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

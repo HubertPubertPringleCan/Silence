@@ -8,7 +8,7 @@ default-members = [".", "crates/silence-core", "crates/silence-cli"]
 resolver = "2"
 
 [workspace.package]
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 

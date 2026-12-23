@@ -8,6 +8,10 @@ use std::net::IpAddr;
 
 pub trait IpChecker: Send + Sync {
     fn public_ip(&self) -> Result<String>;
+    /// The public IP a browser using this proxy ("name:port") has, and the proxy's address.
+    fn public_ip_via(&self, _proxy: &str) -> Result<(String, String)> {
+        Err(Error::Http("this IP check can't go through a proxy".into()))
+    }
 }
 
 pub struct HttpIpChecker {
@@ -44,6 +48,10 @@ impl IpChecker for HttpIpChecker {
             return Err(Error::Http(format!("IP check: {}", resp.reason())));
         }
         parse_ip_answer(&resp.body)
+    }
+    fn public_ip_via(&self, proxy: &str) -> Result<(String, String)> {
+        let addr = crate::proxy::resolve(proxy)?;
+        Ok((crate::proxy::public_ip_via(addr, &self.url)?, addr.to_string()))
     }
 }
 

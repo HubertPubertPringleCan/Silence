@@ -9,6 +9,7 @@ vpn = "mullvad"               # name of an entry under [vpn.*], or "none"
 browser = "firefox"           # empty = first installed browser from [browsers].preference
 use_vpn_for_new = true
 always_vpn = true             # every sign-up, autofilled login and opened site goes through the VPN
+per_browser_server = true     # Mullvad: each identity's browser uses its own server, several at once
 password_length = 24
 passphrase_words = 6
 
@@ -47,6 +48,7 @@ type = "command"
 connect = "mullvad connect --wait"
 disconnect = "mullvad disconnect --wait"
 status = "mullvad status"
+set_location = "mullvad relay set location {location}"   # e.g. "us lax" or "us-lax-wg-101"
 connected_match = "Connected"
 
 [vpn.protonvpn]

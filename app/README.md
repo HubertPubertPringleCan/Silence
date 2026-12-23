@@ -31,6 +31,8 @@ silence config init                 # writes config.toml (no secrets in it)
 silence config set-token addy       # API token → OS keyring (service "silence")
 silence doctor                      # bw / keepassxc-cli / VPN / browsers / tokens / IP check
 silence new example.com             # alias + password + vault + VPN + own browser profile
+silence server <site> us lax     # the VPN server a site always uses
+silence result <site> worked     # or captcha, number, blocked; `silence results` compares them
 silence list | open | disable | enable | stats | browsers | set-browser | vpn ...
 ```
 
@@ -38,7 +40,10 @@ silence list | open | disable | enable | stats | browsers | set-browser | vpn ..
 
 ## Get started guide
 
-On first start the window opens **Get started**: vault, email aliases, VPN, browsers & the
+On first start the window opens **Get started**. Its first page asks how anonymous you want to be
+(Everyday, Separate or Maximum), shows what each level hides, what stays visible, the settings it
+recommends next to the ones you have, and what's left for you to do. Nothing changes until you press
+the button; "Keep my current settings" skips it. After that come vault, email aliases, VPN, browsers & the
 extension, and (optionally) mail, one step at a time, each marked done or to do. Pick
 "I'm new to this" for plain explanations with one recommended choice per step, or "I know my
 way around" for every option (Bitwarden/KeePassXC, SimpleLogin/own domain, NetworkManager,
@@ -133,6 +138,14 @@ or polkit rule rather than running Silence as root (see `config.example.toml`).
 
 After connecting, Silence compares your public IP with the one before; if it didn't change
 it refuses to open the site (override with `--allow-same-ip`).
+
+With Mullvad, each identity's browser leaves from its own server through the proxy Mullvad runs
+on it, so several can be open at once and the computer's own connection doesn't move. The proxies
+exist only inside the VPN: when it drops, those browsers load nothing. Works for the Firefox and
+Chromium families except Mullvad Browser; other VPNs and browsers move the whole computer instead
+(also with `per_browser_server = false` under `[defaults]`). `cargo test -p silence-core
+real_browsers -- --ignored --nocapture` starts the installed browsers against a stand-in proxy and
+reports anything that goes around it.
 
 ## Browsers
 
