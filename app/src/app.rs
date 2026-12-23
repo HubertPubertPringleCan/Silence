@@ -1132,6 +1132,14 @@ impl App {
         }
     }
 
+    pub fn set_phone(&mut self, domain: &str, on: bool, label: &str) {
+        if let Some(mut ident) = self.identities.iter().find(|i| i.domain == domain).cloned() {
+            ident.needs_phone = on;
+            ident.phone_label = if on && !label.is_empty() { Some(label.to_string()) } else { None };
+            self.save_identity(ident);
+        }
+    }
+
     pub fn set_use_vpn(&mut self, domain: &str, on: bool) {
         if let Some(mut ident) = self.identities.iter().find(|i| i.domain == domain).cloned() {
             ident.use_vpn = on;

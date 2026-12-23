@@ -25,6 +25,7 @@ enum Action {
     CopyPassword(String),
     SetBrowser(String, String),
     SetUseVpn(String, bool),
+    SetPhone(String, bool, String),
     RefreshStats,
     VpnConnect,
     VpnDisconnect,
@@ -142,6 +143,7 @@ impl App {
             Action::CopyPassword(d) => self.copy_password(&d),
             Action::SetBrowser(d, k) => self.set_browser(&d, &k),
             Action::SetUseVpn(d, on) => self.set_use_vpn(&d, on),
+            Action::SetPhone(d, on, label) => self.set_phone(&d, on, &label),
             Action::RefreshStats => self.refresh_stats(),
             Action::VpnConnect => self.vpn_connect(),
             Action::VpnDisconnect => self.vpn_disconnect(),
@@ -375,7 +377,7 @@ impl App {
                                 let breach = breached.iter().find(|(d, _)| *d == i.domain).map(|(_, r)| *r);
                                 let leak = i.looks_leaked(stale, now);
                                 let sold = self.mail_report.as_ref().and_then(|r| r.alias(&i.domain)).is_some_and(|a| a.looks_sold());
-                                if breach.is_some() || leak || sold || i.use_vpn || !i.alias_active {
+                                if breach.is_some() || leak || sold || i.use_vpn || i.needs_phone || !i.alias_active {
                                     ui.horizontal(|ui| {
                                         if let Some(r) = breach {
                                             pill(ui, if r == Risk::High { "breach — act now" } else { "breach" }, BAD);
@@ -388,6 +390,9 @@ impl App {
                                         }
                                         if i.use_vpn {
                                             pill(ui, "VPN", GOOD);
+                                        }
+                                        if i.needs_phone {
+                                            pill(ui, "needs a number", WARN);
                                         }
                                         if !i.alias_active {
                                             pill(ui, "alias off", MUTED);
@@ -434,6 +439,9 @@ impl App {
             heading(ui, &i.domain);
             if i.use_vpn {
                 pill(ui, "VPN", GOOD);
+            }
+            if i.needs_phone {
+                pill(ui, "needs a number", WARN);
             }
             if !i.alias_active {
                 pill(ui, "alias off", MUTED);
@@ -536,6 +544,28 @@ impl App {
                 if ui.checkbox(&mut v, label).changed() {
                     acts.push(Action::SetUseVpn(i.domain.clone(), v));
                 }
+                ui.end_row();
+                ui.label(muted("Phone"));
+                ui.vertical(|ui| {
+                    let mut needs = i.needs_phone;
+                    let mut commit = ui.checkbox(&mut needs, "This site asks for a phone number").changed();
+                    let buf_id = egui::Id::new(("phone-label", i.domain.as_str()));
+                    let mut label: String = ui.data_mut(|d| d.get_temp::<String>(buf_id)).unwrap_or_else(|| i.phone_label.clone().unwrap_or_default());
+                    if needs {
+                        let resp = ui.add(egui::TextEdit::singleline(&mut label).hint_text("nickname of the number you used (never the number)").desired_width(300.0));
+                        ui.data_mut(|d| d.insert_temp(buf_id, label.clone()));
+                        if resp.lost_focus() && label.trim() != i.phone_label.clone().unwrap_or_default().trim() {
+                            commit = true;
+                        }
+                        let shared: Vec<&str> = self.identities.iter().filter(|o| o.domain != i.domain && !label.trim().is_empty() && o.phone_label.as_deref().is_some_and(|l| l.trim().eq_ignore_ascii_case(label.trim()))).map(|o| o.domain.as_str()).collect();
+                        if !shared.is_empty() {
+                            ui.label(RichText::new(format!("Also used for {}. Sites can link these accounts through the shared number.", shared.join(", "))).color(WARN).size(12.0));
+                        }
+                    }
+                    if commit {
+                        acts.push(Action::SetPhone(i.domain.clone(), needs, label.trim().to_string()));
+                    }
+                });
                 ui.end_row();
             });
             if i.browser_family == Some(Family::Safari) {

@@ -213,13 +213,24 @@ impl AliasProvider for SimpleLogin {
 /// made on this computer from random words; no alias service is contacted. Turning one off
 /// has to be done at your mail host (Silence only marks it).
 pub struct OwnDomain {
-    domain: String,
+    domains: Vec<String>,
 }
 
 impl OwnDomain {
     pub fn new(domain: &str) -> Result<Self> {
-        let d = crate::domain::normalize_site(domain).map_err(|_| Error::alias("domain", format!("{domain:?} isn't a domain")))?;
-        Ok(Self { domain: d })
+        Self::pool(domain, &[])
+    }
+
+    /// The main domain plus any others you own; each alias picks one at random.
+    pub fn pool(domain: &str, more: &[String]) -> Result<Self> {
+        let mut domains: Vec<String> = Vec::new();
+        for d in std::iter::once(domain).chain(more.iter().map(String::as_str)) {
+            let d = crate::domain::normalize_site(d).map_err(|_| Error::alias("domain", format!("{d:?} isn't a domain")))?;
+            if !domains.contains(&d) {
+                domains.push(d);
+            }
+        }
+        Ok(Self { domains })
     }
 }
 
@@ -235,7 +246,8 @@ impl AliasProvider for OwnDomain {
         let b = words[rng.gen_range(0..words.len())].replace('-', "");
         let n: u16 = rng.gen_range(10..1000);
         let local = format!("{a}.{b}{n}");
-        Ok(Alias { id: local.clone(), email: format!("{local}@{}", self.domain) })
+        let domain = &self.domains[rng.gen_range(0..self.domains.len())];
+        Ok(Alias { id: local.clone(), email: format!("{local}@{domain}") })
     }
     fn set_active(&self, _alias_id: &str, _active: bool) -> Result<()> {
         Err(Error::alias("domain", "aliases on your own domain are switched off at your mail host; Silence can't do it"))
@@ -313,6 +325,17 @@ mod tests {
         assert!(a.email.ends_with("@mail.example.org"));
         assert_ne!(a.email, p.create_alias("shop.com", "").unwrap().email);
         assert!(OwnDomain::new("nope").is_err());
+    }
+
+    #[test]
+    fn own_domain_pool_uses_every_domain() {
+        let p = OwnDomain::pool("one.example.org", &["two.example.net".into(), "one.example.org".into()]).unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..200 {
+            seen.insert(p.create_alias("shop.com", "").unwrap().email.split('@').nth(1).unwrap().to_string());
+        }
+        assert_eq!(seen.into_iter().collect::<Vec<_>>(), ["one.example.org", "two.example.net"]);
+        assert!(OwnDomain::pool("one.example.org", &["nope".into()]).is_err());
     }
 
     #[test]

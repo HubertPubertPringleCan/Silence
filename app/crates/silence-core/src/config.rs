@@ -127,6 +127,9 @@ pub struct AliasConfigs {
 pub struct DomainAliasConfig {
     /// e.g. "mail.example.org"; every address @ this domain must reach your inbox.
     pub domain: String,
+    /// More domains you own with the same catch-all forwarding. Each new alias uses one of all
+    /// the domains at random, so no single domain ties all your accounts together.
+    pub more_domains: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -83,6 +83,17 @@ enum Cmd {
     Browsers,
     /// Move an identity to another browser (same family keeps the profile).
     SetBrowser { site: String, name: String },
+    /// Mark a site as asking for a phone number (or clear the mark). Only a nickname for the
+    /// number is kept, never the number. Warns when another identity used the same number.
+    Phone {
+        site: String,
+        /// Nickname of the number you used, e.g. "MySudo 1".
+        #[arg(long)]
+        label: Option<String>,
+        /// Remove the mark.
+        #[arg(long)]
+        clear: bool,
+    },
     /// All identities.
     List {
         #[arg(long)]
@@ -379,6 +390,33 @@ fn run(cli: Cli) -> Result<()> {
             println!("{msg}");
             Ok(())
         }
+        Cmd::Phone { site, label, clear } => {
+            let ctx = Ctx::load()?;
+            let domain = normalize_site(&site)?;
+            let mut index = ctx.index()?;
+            if index.find(&domain).is_none() {
+                return Err(anyhow!("no identity for {domain}"));
+            }
+            let label = label.map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
+            index.update(&domain, |i| {
+                i.needs_phone = !clear;
+                i.phone_label = if clear { None } else { label.clone().or_else(|| i.phone_label.clone()) };
+            })?;
+            if clear {
+                println!("{domain}: no longer marked as needing a number");
+            } else {
+                println!("{domain}: marked as needing a phone number");
+                let current = index.find(&domain).and_then(|i| i.phone_label.clone());
+                if let Some(l) = current {
+                    let others = index.sharing_phone(&domain, &l);
+                    if !others.is_empty() {
+                        let names: Vec<&str> = others.iter().map(|i| i.domain.as_str()).collect();
+                        println!("Warning: \"{l}\" is also used by {}. Sites can link those accounts through the shared number.", names.join(", "));
+                    }
+                }
+            }
+            Ok(())
+        }
         Cmd::List { json } => list_cmd(&Ctx::load()?, json),
         Cmd::Open { site, browser, allow_same_ip } => open_cmd(&Ctx::load()?, &site, browser.as_deref(), allow_same_ip),
         Cmd::Disable { site } => toggle_cmd(&Ctx::load()?, &site, false),
@@ -624,14 +662,20 @@ fn list_cmd(ctx: &Ctx, json: bool) -> Result<()> {
         println!("No identities yet. Make one with: silence new <site>");
         return Ok(());
     }
-    println!("{:<28} {:<36} {:<7} {:<4} {:<16} CREATED", "SITE", "ALIAS", "ACTIVE", "VPN", "BROWSER");
+    println!("{:<28} {:<36} {:<7} {:<4} {:<14} {:<16} CREATED", "SITE", "ALIAS", "ACTIVE", "VPN", "PHONE", "BROWSER");
     for i in index.identities() {
+        let phone = match (i.needs_phone, i.phone_label.as_deref()) {
+            (true, Some(l)) => l.to_string(),
+            (true, None) => "needed".to_string(),
+            _ => "-".to_string(),
+        };
         println!(
-            "{:<28} {:<36} {:<7} {:<4} {:<16} {}",
+            "{:<28} {:<36} {:<7} {:<4} {:<14} {:<16} {}",
             i.domain,
             i.alias_email,
             if i.alias_active { "yes" } else { "no" },
             if i.use_vpn { "yes" } else { "-" },
+            phone,
             i.browser.as_deref().unwrap_or("-"),
             format_date(i.created_at)
         );

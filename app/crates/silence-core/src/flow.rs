@@ -247,6 +247,8 @@ pub fn run_new(index: &mut Index, svc: &Services, opts: &NewOptions, p: &mut dyn
         browser_family: None,
         browser_profile: None,
         use_vpn: opts.use_vpn,
+        needs_phone: false,
+        phone_label: None,
         created_at: now_unix(),
         last_opened: None,
         stats: None,

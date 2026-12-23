@@ -637,6 +637,7 @@ mod tests {
             browser_family: None,
             browser_profile: None,
             use_vpn: false,
+            needs_phone: false, phone_label: None,
             created_at: 0,
             last_opened: None,
             stats: None,

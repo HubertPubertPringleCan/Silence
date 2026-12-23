@@ -24,6 +24,9 @@ base_url = "https://app.simplelogin.io"
 # (catch-all). No alias service is contacted. Switch "domain" on under [defaults].
 [alias.domain]
 domain = ""
+# Own more than one domain? List the others here (same catch-all forwarding). Each alias picks a
+# domain at random, so one domain never ties all your accounts together.
+more_domains = []
 
 [vault.local]
 path = ""                     # empty = Silence's data folder (vault.json)

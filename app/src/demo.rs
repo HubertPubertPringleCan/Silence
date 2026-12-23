@@ -37,6 +37,8 @@ pub fn identities() -> Vec<Identity> {
         browser_family: Some(family),
         browser_profile: Some(format!("~/.local/share/silence/profiles/{domain}-{}", if family == Family::Chromium { "chromium" } else { "firefox" })),
         use_vpn: vpn,
+        needs_phone: false,
+        phone_label: None,
         created_at: now - age * day,
         last_opened: opened.map(|d| now - d * day),
         stats: Some(AliasStats { forwarded: fwd, blocked: blk, replied: 0, active: Some(active) }),

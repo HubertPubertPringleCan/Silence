@@ -27,7 +27,7 @@ pub fn alias_provider(cfg: &Config, name: &str) -> Result<Box<dyn AliasProvider>
             if cfg.alias.domain.domain.is_empty() {
                 return Err(Error::Config("set [alias.domain] domain = \"your.domain\" to make aliases on your own domain".into()));
             }
-            Ok(Box::new(crate::alias::OwnDomain::new(&cfg.alias.domain.domain)?))
+            Ok(Box::new(crate::alias::OwnDomain::pool(&cfg.alias.domain.domain, &cfg.alias.domain.more_domains)?))
         }
         other => Err(Error::Config(format!("unknown alias provider {other:?} (use addy, simplelogin or domain)"))),
     }

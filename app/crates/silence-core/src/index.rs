@@ -31,6 +31,12 @@ pub struct Identity {
     pub browser_profile: Option<String>,
     #[serde(default)]
     pub use_vpn: bool,
+    /// The site asked for a phone number. Only a flag: Silence never stores the number itself.
+    #[serde(default)]
+    pub needs_phone: bool,
+    /// A nickname for the number used (e.g. "MySudo 1"), so identities sharing one can be seen.
+    #[serde(default)]
+    pub phone_label: Option<String>,
     pub created_at: u64,
     #[serde(default)]
     pub last_opened: Option<u64>,
@@ -128,6 +134,20 @@ impl Index {
         &self.file.identities
     }
 
+    /// Other identities that used the same phone number nickname. A shared number is the
+    /// strongest way for sites and data brokers to tie accounts together.
+    pub fn sharing_phone(&self, domain: &str, label: &str) -> Vec<&Identity> {
+        let label = label.trim();
+        if label.is_empty() {
+            return vec![];
+        }
+        self.file
+            .identities
+            .iter()
+            .filter(|i| i.domain != domain && i.phone_label.as_deref().is_some_and(|l| l.trim().eq_ignore_ascii_case(label)))
+            .collect()
+    }
+
     pub fn find(&self, domain: &str) -> Option<&Identity> {
         self.file.identities.iter().find(|i| i.domain == domain)
     }
@@ -208,6 +228,7 @@ mod tests {
             browser_family: None,
             browser_profile: None,
             use_vpn: false,
+            needs_phone: false, phone_label: None,
             created_at: 1000,
             last_opened: None,
             stats: None,
@@ -234,6 +255,31 @@ mod tests {
             assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn phone_tag_and_shared_number() {
+        let mut idx = Index::in_memory(vec![]);
+        for d in ["a.com", "b.com", "c.com"] {
+            idx.upsert(sample(d)).unwrap();
+        }
+        idx.update("a.com", |i| {
+            i.needs_phone = true;
+            i.phone_label = Some("MySudo 1".into());
+        })
+        .unwrap();
+        idx.update("b.com", |i| {
+            i.needs_phone = true;
+            i.phone_label = Some(" mysudo 1 ".into());
+        })
+        .unwrap();
+        let shared: Vec<&str> = idx.sharing_phone("a.com", "MySudo 1").iter().map(|i| i.domain.as_str()).collect();
+        assert_eq!(shared, ["b.com"]);
+        assert!(idx.sharing_phone("c.com", "").is_empty());
+        assert!(idx.sharing_phone("c.com", "Other").is_empty());
+        // Old index files without the fields still load.
+        let old: Identity = serde_json::from_str(&serde_json::to_string(&sample("d.com")).unwrap().replace("\"needs_phone\":false,", "").replace("\"phone_label\":null,", "")).unwrap();
+        assert!(!old.needs_phone && old.phone_label.is_none());
     }
 
     #[test]

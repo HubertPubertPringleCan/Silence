@@ -460,6 +460,7 @@ mod tests {
             browser_family: None,
             browser_profile: None,
             use_vpn: false,
+            needs_phone: false, phone_label: None,
             created_at: days_from_date(created).unwrap() as u64 * 86_400,
             last_opened: None,
             stats: None,
