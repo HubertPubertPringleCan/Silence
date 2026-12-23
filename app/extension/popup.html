@@ -1,0 +1,66 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <span class="logo"></span><b>Silence</b>
+    <span class="spacer"></span>
+    <span id="conn" class="pill">…</span>
+  </header>
+
+  <section id="offline" hidden>
+    <h2>Connect the Silence app</h2>
+    <p>This extension works together with the Silence desktop app, which keeps your identities on this computer.</p>
+    <ol>
+      <li>Open the Silence app.</li>
+      <li>Go to <b>Setup → Browser extension</b> and click <b>Connect browsers</b>.</li>
+      <li>Restart this browser.</li>
+    </ol>
+    <p class="m" id="offline-why"></p>
+  </section>
+
+  <section id="lock" hidden>
+    <h2 id="lock-title">Unlock Silence</h2>
+    <p class="m" id="lock-text">Type your master password.</p>
+    <input type="password" id="pw" placeholder="Master password" autocomplete="off">
+    <input type="password" id="pw2" placeholder="Same password again" autocomplete="off" hidden>
+    <div class="err" id="lock-err"></div>
+    <button class="p" id="unlock">Unlock</button>
+  </section>
+
+  <section id="main" hidden>
+    <div class="row card">
+      <span class="dot" id="vpn-dot"></span>
+      <div class="grow">
+        <div id="vpn-text">VPN</div>
+        <label class="m"><input type="checkbox" id="always"> Always use the VPN</label>
+      </div>
+      <button id="vpn-btn">Connect</button>
+    </div>
+
+    <div class="card" id="here">
+      <div class="m" id="here-host"></div>
+      <div id="here-text"></div>
+      <div class="row">
+        <button class="p" id="here-fill" hidden>Fill on this page</button>
+        <button class="p" id="here-new" hidden>Sign up here anonymously</button>
+      </div>
+    </div>
+
+    <input type="search" id="search" placeholder="Search saved identities">
+    <ul id="list"></ul>
+
+    <details>
+      <summary>Settings</summary>
+      <label><input type="checkbox" id="s-prompt"> Offer Silence on sign-up pages</label>
+      <label><input type="checkbox" id="s-autofill"> Fill saved logins automatically</label>
+      <p class="m" id="incognito-note"></p>
+    </details>
+  </section>
+  <div class="msg" id="msg"></div>
+  <script src="popup.js"></script>
+</body>
+</html>

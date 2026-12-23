@@ -1,0 +1,45 @@
+[package]
+name = "silence-core"
+description = "Silence core: traits, providers, the new-identity flow and the local index (no UI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Mock providers for tests in other crates (the core's own tests always have them).
+testing = []
+
+[dependencies]
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+secrecy.workspace = true
+zeroize = { version = "1", features = ["derive"] }
+# The on-computer vault: Argon2id key derivation + XChaCha20-Poly1305 (RustCrypto, pure Rust).
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+# Checking downloaded tools and unpacking them; building the Firefox extension package.
+sha2 = "0.10"
+# Pwned Passwords range check (k-anonymity needs SHA-1 prefixes).
+sha1 = "0.10"
+# Reading your mailbox (IMAP over TLS), with the same TLS library the HTTP client uses.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+rand = { version = "0.8", default-features = false, features = ["std", "getrandom"] }
+# Blocking HTTP over rustls (HTTPS only).
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+base64 = "0.22"
+directories = "6"
+shell-words = "1"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust", "vendored"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["apple-native"] }
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+[target.'cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))'.dependencies]
+keyring = { version = "3", default-features = false }

@@ -1,0 +1,15 @@
+{
+  "id": "unk_b8d3ccc6ffe0aaac",
+  "revision": 1,
+  "question": "Do the real bw, keepassxc-cli, VPN commands and installed browsers behave as coded on the person's computer? The build sandbox has none of them, so only fake stand-ins were tested.",
+  "severity": "medium",
+  "domain": "integration",
+  "status": "open",
+  "probes": [
+    "Run idhub doctor on the person's computer",
+    "idhub new example.com --no-vpn --no-browser against a test Bitwarden vault (milestone M1 check)",
+    "Open two identities side by side in two different browsers (milestone M3 check)"
+  ],
+  "evidence_for": [],
+  "evidence_against": []
+}

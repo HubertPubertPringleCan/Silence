@@ -1,0 +1,6 @@
+target/
+shots/
+.cargo-home/
+tools/tmp/*
+!tools/tmp/.gitkeep
+vendor/

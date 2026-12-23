@@ -1,0 +1,15 @@
+{
+  "id": "unk_6bf877dfae19f79b",
+  "revision": 1,
+  "question": "Do the addy.io and SimpleLogin API endpoints in the spec still match their current APIs?",
+  "severity": "medium",
+  "domain": "alias-services",
+  "status": "open",
+  "probes": [
+    "Create, disable, enable and read stats for one alias with a throwaway addy.io account",
+    "Same with a throwaway SimpleLogin account",
+    "Compare with the providers' current API docs"
+  ],
+  "evidence_for": [],
+  "evidence_against": []
+}

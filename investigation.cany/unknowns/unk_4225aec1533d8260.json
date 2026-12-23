@@ -1,0 +1,14 @@
+{
+  "id": "unk_4225aec1533d8260",
+  "revision": 1,
+  "question": "Does \"Wear it now\" (persona run) work with the person's Flatpak Brave? The tool drives the browser over inherited pipes (fds 3/4), which may not pass through `flatpak run`; only listing personas was tested.",
+  "severity": "low",
+  "domain": "data-brokers",
+  "status": "open",
+  "probes": [
+    "Click Wear it now in the Data brokers window with Brave installed as a Flatpak",
+    "If it fails, try with a native Chromium build or a wrapper that forwards the pipes"
+  ],
+  "evidence_for": [],
+  "evidence_against": []
+}

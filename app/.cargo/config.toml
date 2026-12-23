@@ -1,0 +1,14 @@
+# This computer's build sandbox has no C compiler, so the linker and the C parts of a few
+# dependencies (TLS crypto, D-Bus for the keyring) go through tools/host-cc.sh, which uses a
+# local compiler when one exists and the host's otherwise.
+[target.x86_64-unknown-linux-gnu]
+linker = "tools/host-cc.sh"
+
+[env]
+CC = { value = "tools/host-cc.sh", relative = true, force = false }
+AR = { value = "tools/host-ar.sh", relative = true, force = false }
+# Keep temporary link files inside the project so a host compiler can see them.
+TMPDIR = { value = "tools/tmp", relative = true, force = false }
+
+# Offline builds: `cargo vendor` puts every dependency in vendor/; point Cargo at it from a
+# .cargo/config.toml outside the repository (see the README). Not committed.

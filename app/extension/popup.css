@@ -1,0 +1,33 @@
+* { box-sizing: border-box; }
+body { margin: 0; width: 360px; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #e4e7ee; background: #171a21; }
+header { display: flex; align-items: center; gap: 8px; padding: 10px 14px; background: #12141a; border-bottom: 1px solid #2c313d; font-size: 15px; }
+.logo { width: 20px; height: 20px; border-radius: 6px; background: #6e8bff; position: relative; }
+.logo::after { content: ""; position: absolute; left: 7px; top: 5px; width: 6px; height: 6px; border-radius: 50%; background: #12141a; }
+.spacer { flex: 1; }
+.pill { font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 9px; border: 1px solid #2c313d; color: #8b93a5; }
+.pill.ok { color: #3dd68c; border-color: #3dd68c80; }
+.pill.bad { color: #ff5c6c; border-color: #ff5c6c80; }
+section { padding: 12px 14px; }
+h2 { font-size: 15px; margin: 0 0 6px; }
+p { margin: 4px 0 8px; }
+ol { padding-left: 18px; margin: 6px 0; }
+.m { color: #8b93a5; font-size: 12px; }
+.card { background: #1e222b; border: 1px solid #2c313d; border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+.row { display: flex; align-items: center; gap: 8px; }
+.grow { flex: 1; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: #8b93a5; flex: none; }
+.dot.ok { background: #3dd68c; } .dot.warn { background: #ffb03b; }
+button { font: 600 12px system-ui, sans-serif; border-radius: 7px; border: 1px solid #2c313d; background: #262b37; color: #e4e7ee; padding: 6px 10px; cursor: pointer; }
+button.p { background: #6e8bff; border-color: #6e8bff; color: #fff; }
+button:disabled { opacity: .5; cursor: default; }
+input[type=password], input[type=search] { width: 100%; margin: 4px 0 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid #2c313d; background: #12141a; color: #e4e7ee; font: 13px system-ui, sans-serif; }
+ul { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow-y: auto; }
+li { display: flex; align-items: center; gap: 8px; padding: 7px 4px; border-bottom: 1px solid #23272f; }
+li .site { font-weight: 600; }
+li .alias { color: #8b93a5; font-size: 11.5px; font-family: ui-monospace, monospace; }
+li .off { color: #8b93a5; font-size: 11px; }
+details { margin-top: 10px; } summary { cursor: pointer; color: #8b93a5; }
+details label { display: block; margin: 6px 0; }
+.err { color: #ff5c6c; min-height: 1em; font-size: 12px; }
+.msg { padding: 0 14px 10px; font-size: 12px; color: #3dd68c; min-height: 1em; }
+.msg.bad { color: #ff5c6c; }

@@ -1,0 +1,121 @@
+# Silence configuration. Copy to the config folder (`silence config init` does it for you).
+# No secrets go in this file: API tokens live in the OS keyring (`silence config set-token addy`),
+# vault passwords are typed in when needed and kept in memory only.
+
+[defaults]
+alias_provider = "addy"       # "addy", "simplelogin" or "domain" (your own catch-all domain)
+vault = "local"               # "local" (encrypted file on this computer), "bitwarden" or "keepassxc"
+vpn = "mullvad"               # name of an entry under [vpn.*], or "none"
+browser = "firefox"           # empty = first installed browser from [browsers].preference
+use_vpn_for_new = true
+always_vpn = true             # every sign-up, autofilled login and opened site goes through the VPN
+password_length = 24
+passphrase_words = 6
+
+[alias.addy]
+base_url = "https://app.addy.io"   # or your self-hosted instance
+domain = "anonaddy.me"
+format = "random_characters"
+
+[alias.simplelogin]
+base_url = "https://app.simplelogin.io"
+
+# Aliases made on this computer for a domain you own whose mail server forwards every address
+# (catch-all). No alias service is contacted. Switch "domain" on under [defaults].
+[alias.domain]
+domain = ""
+
+[vault.local]
+path = ""                     # empty = Silence's data folder (vault.json)
+
+[vault.bitwarden]
+bw_path = "bw"                # works with Vaultwarden too: `bw config server https://your.server`
+
+[vault.keepassxc]
+cli_path = "keepassxc-cli"    # Flatpak: "flatpak run --command=keepassxc-cli org.keepassxc.KeePassXC"
+database = "~/Passwords/silence.kdbx"
+group = ""                    # existing group for new entries; empty = root
+
+# --- VPN plug-in slot: add any VPN with a command line here, no code changes needed ---
+# Examples only: verify the commands for your installed version.
+
+[vpn.mullvad]
+type = "command"
+connect = "mullvad connect --wait"
+disconnect = "mullvad disconnect --wait"
+status = "mullvad status"
+connected_match = "Connected"
+
+[vpn.protonvpn]
+type = "command"
+connect = "protonvpn-cli connect --fastest"
+disconnect = "protonvpn-cli disconnect"
+status = "protonvpn-cli status"
+connected_regex = "Server:\\s*(\\S+)"
+
+# WireGuard needs administrator rights. Rather than running Silence as root, allow exactly these
+# commands, e.g. a sudoers entry (visudo -f /etc/sudoers.d/Silence):
+#   youruser ALL=(root) NOPASSWD: /usr/bin/wg-quick up wg0, /usr/bin/wg-quick down wg0
+# or a polkit rule for pkexec; then set elevate = "sudo" or "pkexec".
+[vpn.wg-home]
+type = "wireguard"
+interface = "wg0"
+elevate = "sudo"
+
+# NetworkManager profiles (OpenVPN, WireGuard...) on Linux desktops.
+[vpn.office]
+type = "networkmanager"
+connection = "Office VPN"
+
+[ip_check]
+url = "https://api.ipify.org?format=json"
+require_change = true         # the kill switch
+
+# --- Browsers: Silence finds installed ones itself; entries here override or add ---
+[browsers]
+preference = ["librewolf", "firefox", "brave", "chromium", "chrome", "edge"]
+
+[browser.firefox]
+family = "firefox"
+binary = "firefox"            # or flatpak = "org.mozilla.firefox"
+hardened_user_js = true
+resist_fingerprinting = false # on = harder to fingerprint, but breaks some sites
+
+[browser.brave]
+family = "chromium"
+binary = "brave-browser"      # or flatpak = "com.brave.Browser"
+block_third_party_cookies = true
+
+[browser.my-custom]
+family = "other"
+binary = "/opt/somebrowser/run"
+args = ["--profile", "{profile_dir}", "{url}"]
+
+# Data-breach checks: the public breach list from Have I Been Pwned is downloaded and matched
+# on this computer; saved passwords are checked with only a 5-character hash prefix sent.
+# Optional: `silence config set-token hibp` with your own HIBP API key to look up the aliases too.
+[breaches]
+auto_check = true
+check_every_days = 1
+check_passwords = true
+
+# Your mailbox, read-only (headers only), to see the mail each alias gets: whether it comes
+# from other senders (the alias was sold or leaked) and security emails (breach notices,
+# password resets, new sign-ins). Presets: gmail, outlook, proton-bridge, fastmail, icloud,
+# yahoo, custom. The (app) password goes in the keyring: `silence config set-token mail`.
+# app = the mail app Silence opens: system, thunderbird, betterbird, evolution, geary, kmail,
+# mailspring, apple-mail, gmail-web, proton-web, outlook-web, fastmail-web, yahoo-web,
+# icloud-web, tuta-web.
+[mail]
+provider = ""
+host = ""
+port = 993
+security = "tls"
+username = ""
+app = "system"
+days = 60
+check_minutes = 60
+
+[gui]
+refresh_minutes = 0           # 0 = refresh alias stats only when asked
+stale_days = 90               # dashboard: flag aliases getting mail for sites not opened this long

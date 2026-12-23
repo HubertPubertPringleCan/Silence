@@ -1,0 +1,36 @@
+ Downloading crates ...
+  Downloaded derive_arbitrary v1.5.0
+  Downloaded opaque-debug v0.3.1
+  Downloaded aead v0.5.2
+  Downloaded base64ct v1.8.3
+  Downloaded universal-hash v0.5.1
+  Downloaded arbitrary v1.5.0
+  Downloaded password-hash v0.5.0
+  Downloaded argon2 v0.5.3
+  Downloaded chacha20 v0.9.1
+  Downloaded poly1305 v0.8.0
+  Downloaded blake2 v0.10.6
+  Downloaded zopfli v0.8.4
+  Downloaded chacha20poly1305 v0.10.1
+  Downloaded zip v2.6.1
+   Vendoring aead v0.5.2 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/aead-0.5.2) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/aead-0.5.2
+   Vendoring arbitrary v1.5.0 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/arbitrary-1.5.0) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/arbitrary-1.5.0
+   Vendoring argon2 v0.5.3 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/argon2-0.5.3) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/argon2-0.5.3
+   Vendoring base64ct v1.8.3 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/base64ct-1.8.3) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/base64ct-1.8.3
+   Vendoring blake2 v0.10.6 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/blake2-0.10.6) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/blake2-0.10.6
+   Vendoring chacha20 v0.9.1 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/chacha20-0.9.1) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/chacha20-0.9.1
+   Vendoring chacha20poly1305 v0.10.1 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/chacha20poly1305-0.10.1) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/chacha20poly1305-0.10.1
+   Vendoring derive_arbitrary v1.5.0 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/derive_arbitrary-1.5.0) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/derive_arbitrary-1.5.0
+   Vendoring opaque-debug v0.3.1 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/opaque-debug-0.3.1) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/opaque-debug-0.3.1
+   Vendoring password-hash v0.5.0 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/password-hash-0.5.0) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/password-hash-0.5.0
+   Vendoring poly1305 v0.8.0 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/poly1305-0.8.0) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/poly1305-0.8.0
+   Vendoring universal-hash v0.5.1 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/universal-hash-0.5.1) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/universal-hash-0.5.1
+   Vendoring zip v2.6.1 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/zip-2.6.1) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/zip-2.6.1
+   Vendoring zopfli v0.8.4 (/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/.cargo-home/registry/src/index.crates.io-1949cf8c6b5b557f/zopfli-0.8.4) to /var/home/hubert/Documents/Craft Anything/a-desktop-app-that-utilizes/app/vendor/zopfli-0.8.4
+To use vendored sources, add this to your .cargo/config.toml for this project:
+
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"

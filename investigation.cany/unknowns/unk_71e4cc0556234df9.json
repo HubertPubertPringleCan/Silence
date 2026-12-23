@@ -1,0 +1,15 @@
+{
+  "id": "unk_71e4cc0556234df9",
+  "revision": 1,
+  "question": "Does the mailbox check sort a real mailbox correctly (alias attribution, real sender through addy.io/SimpleLogin forwarding, security-email detection), and do the Fastmail/Proton webmail search links open at the alias? Only TLS sign-in against real Gmail/Fastmail servers (refused with a fake account) and a fake IMAP server were tested.",
+  "severity": "medium",
+  "domain": "mail",
+  "status": "open",
+  "probes": [
+    "Connect a real mailbox that receives alias mail and run Check mail now",
+    "Compare the per-alias counts with the mail app",
+    "Click Open in my mail app with Proton and Fastmail webmail"
+  ],
+  "evidence_for": [],
+  "evidence_against": []
+}

@@ -1,0 +1,11 @@
+# build output and downloaded libraries
+app/target/
+app/vendor/
+# this computer only: offline build settings
+/.cargo/
+# private logs / session data
+agent-session.jsonl
+build-activity.log
+usage.json
+inbox/
+pinned/play.log

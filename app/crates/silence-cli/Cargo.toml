@@ -1,0 +1,23 @@
+[package]
+name = "silence-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "silence"
+path = "src/main.rs"
+
+[dependencies]
+silence-core.workspace = true
+anyhow.workspace = true
+secrecy.workspace = true
+clap = { version = "4", features = ["derive"] }
+arboard = { version = "3", default-features = false }
+rpassword = "7"
+serde_json = "1"
+
+# Started by the browser for the extension (native messaging): JSON over stdin/stdout.
+[[bin]]
+name = "silence-native-host"
+path = "src/native_host.rs"

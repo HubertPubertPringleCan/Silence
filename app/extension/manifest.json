@@ -1,0 +1,31 @@
+{
+  "manifest_version": 3,
+  "name": "Silence — sign up anonymously",
+  "short_name": "silence",
+  "version": "0.2.0",
+  "description": "Offers a fresh email alias, a strong password and a private window behind your VPN when you sign up somewhere, and fills them in when you log in again. Works with the Silence desktop app; everything stays on your computer.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuVXJeG4eXpfle/iVBba1Wgvypa0QzBPZkgb94b3YwUoGz1OrJbITxiP3b8MIbB/U17lZ95IPPzF1myV7QIoxi22c3HWt/sEAKVQ8ysG1JCoKltcdS3AlAbwuOQzNYGlHUa6YgClrCdk+gPzKWmHKp09apgWjGF3omBL5z6Oax8E2RiWNY+IJupmjssffDuNMoBVFWSwplRAI/Rd9rCLdE/lRawyc8ZO5auLe7Wf1AlG4vT9GeO2N0L1al8m4K2E0PNbzuTtT+B91JuZpG2EpOtFBA9hoxfj3kcONSCjZTxrkMPsT+dm4+6Gkdl+4iJHNewGZDqAndP92V4hH0HtiowIDAQAB",
+  "permissions": ["nativeMessaging", "storage", "tabs"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": {
+    "service_worker": "background.js",
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "silence",
+    "default_popup": "popup.html",
+    "default_icon": { "16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png" }
+  },
+  "icons": { "16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png", "128": "icon-128.png" },
+  "incognito": "spanning",
+  "browser_specific_settings": {
+    "gecko": { "id": "silence@silence.local", "strict_min_version": "121.0" }
+  }
+}

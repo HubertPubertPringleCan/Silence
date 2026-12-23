@@ -1,0 +1,15 @@
+{
+  "id": "unk_5c24069be0a66e43",
+  "revision": 1,
+  "question": "Does the browser extension work in real Chromium-family and Firefox-family browsers: sign-up detection, private-window opening, autofill and the native-messaging connection (including Flatpak browsers)? No browser exists in the build sandbox; only the helper's protocol and the scripts' syntax were tested.",
+  "severity": "high",
+  "domain": "extension",
+  "status": "open",
+  "probes": [
+    "Connect browsers, load the extension unpacked in Brave/Chromium and temporarily in Firefox/LibreWolf",
+    "Visit a sign-up page, accept the prompt, confirm the private window opens with alias and password filled",
+    "Log in again and confirm autofill happens only after the VPN check"
+  ],
+  "evidence_for": [],
+  "evidence_against": []
+}
